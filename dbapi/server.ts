@@ -13,6 +13,7 @@ import { dbPath, loadConfig } from "../blender/config.ts";
 const TEXT_LIMIT = 1500;
 const LIST_LIMIT = 20;
 const DEFAULT_PROMPT_VERSION = "v1";
+const DEFAULT_LEASE_TTL_MS = 5 * 60 * 1000;
 
 export interface DbApiOptions {
   dbPath?: string;
@@ -20,6 +21,7 @@ export interface DbApiOptions {
   port?: number;
   hostname?: string;
   trancoCsv?: string;
+  leaseTtlMs?: number;
 }
 
 interface TrancoCache {
@@ -53,6 +55,7 @@ async function loadTrancoDomains(file: string, excludeTop: number): Promise<stri
 
 interface PageRow {
   url: string;
+  domain: string | null;
   title: string | null;
   excerpt: string | null;
   sitename: string | null;
@@ -80,7 +83,7 @@ const PENDING_WHERE = `
   )
 `;
 
-const PAGE_COLUMNS = `p.url, p.title, p.excerpt, p.sitename, p.author, p.pagetype, p.language,
+const PAGE_COLUMNS = `p.url, p.domain, p.title, p.excerpt, p.sitename, p.author, p.pagetype, p.language,
   p.text, p.text_len, p.fingerprint, p.html_hash, p.tables_count, p.links_count, p.dom, p.error`;
 
 function targetOf(params: { domain?: unknown; url?: unknown }): { url: string; domain: string } | null {
@@ -187,6 +190,22 @@ function toEvidence(row: PageRow): Record<string, unknown> {
   };
 }
 
+function ensureLeaseTable(db: Database): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS audit_leases (
+      url            TEXT NOT NULL,
+      domain         TEXT NOT NULL,
+      model          TEXT NOT NULL,
+      prompt_version TEXT NOT NULL,
+      signature      TEXT NOT NULL,
+      token          TEXT NOT NULL,
+      expires_at     INTEGER NOT NULL,
+      created_at     TEXT NOT NULL,
+      PRIMARY KEY (url, model, prompt_version)
+    );
+  `);
+}
+
 function openDb(path: string): Database {
   if (!existsSync(path)) throw new Error(`dbapi: 数据库不存在 ${path}`);
   const db = new Database(path);
@@ -217,6 +236,15 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
   const hostname = opts.hostname ?? "0.0.0.0";
   const port = opts.port ?? Number(process.env.SEA_DBAPI_PORT ?? 8110);
   const trancoCsv = opts.trancoCsv ?? process.env.SEA_TRANCO_CSV ?? join(dirname(dbFile), "tranco_Q2ZV4.csv");
+  const leaseTtlMs = opts.leaseTtlMs ?? Number(process.env.SEA_AUDIT_LEASE_TTL_MS ?? DEFAULT_LEASE_TTL_MS);
+  {
+    const db = openDb(dbFile);
+    try {
+      ensureLeaseTable(db);
+    } finally {
+      db.close();
+    }
+  }
 
   return Bun.serve({
     hostname,
@@ -276,6 +304,111 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
             pickedSet.add(d);
           }
           return json({ domains: picked });
+        }
+
+        if (req.method === "POST" && pathname === "/api/audit/pending") {
+          const body = (await req.json()) as {
+            model?: unknown;
+            prompt_version?: unknown;
+            count?: unknown;
+          };
+          const model = String(body.model ?? "").trim();
+          if (!model) return json({ error: "缺少 model" }, 422);
+          const promptVersion = String(body.prompt_version ?? DEFAULT_PROMPT_VERSION).trim() || DEFAULT_PROMPT_VERSION;
+          const count = Number(body.count ?? 1);
+          if (!Number.isInteger(count) || count < 1 || count > 10000) {
+            return json({ error: "count 必须是 1–10000 的整数" }, 422);
+          }
+
+          const db = openDb(dbFile);
+          try {
+            const items: { domain: string; url: string; lease_token: string; expires_at: number }[] = [];
+            db.exec("BEGIN IMMEDIATE");
+            try {
+              const now = Date.now();
+              const nowIso = new Date(now).toISOString();
+              db.query("DELETE FROM audit_leases WHERE expires_at <= ?").run(now);
+              const rows = db
+                .query(
+                  `SELECT ${PAGE_COLUMNS}
+                   FROM pages p
+                   WHERE ${PENDING_WHERE}
+                     AND NOT EXISTS (
+                       SELECT 1 FROM audit_leases l
+                       WHERE l.url = p.url AND l.model = ? AND l.prompt_version = ? AND l.expires_at > ?
+                     )
+                   ORDER BY p.first_seen ASC, p.url ASC
+                   LIMIT ?`,
+                )
+                .all(promptVersion, model, model, promptVersion, now, count) as PageRow[];
+              for (const row of rows) {
+                let domain = row.domain?.toLowerCase() ?? "";
+                if (!domain) {
+                  try {
+                    domain = new URL(row.url).hostname.replace(/^www\./, "").toLowerCase();
+                  } catch {
+                    domain = row.url;
+                  }
+                }
+                const token = crypto.randomUUID();
+                const expiresAt = now + leaseTtlMs;
+                const signature = row.fingerprint ?? row.html_hash ?? "";
+                db.query(
+                  `INSERT INTO audit_leases (url, domain, model, prompt_version, signature, token, expires_at, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                   ON CONFLICT(url, model, prompt_version) DO UPDATE SET
+                     domain = excluded.domain,
+                     signature = excluded.signature,
+                     token = excluded.token,
+                     expires_at = excluded.expires_at,
+                     created_at = excluded.created_at`,
+                ).run(row.url, domain, model, promptVersion, signature, token, expiresAt, nowIso);
+                items.push({ domain, url: row.url, lease_token: token, expires_at: expiresAt });
+              }
+              db.exec("COMMIT");
+            } catch (error) {
+              db.exec("ROLLBACK");
+              throw error;
+            }
+
+            const remaining = pendingCount(db, promptVersion, model);
+            return json({
+              domains: items.map((i) => i.domain),
+              items,
+              remaining,
+            });
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/audit/release") {
+          const body = (await req.json()) as {
+            domain?: unknown;
+            url?: unknown;
+            lease_token?: unknown;
+            model?: unknown;
+            prompt_version?: unknown;
+          };
+          const token = String(body.lease_token ?? "").trim();
+          const url = String(body.url ?? "").trim();
+          const domain = String(body.domain ?? "").trim().toLowerCase();
+          if (!token && !url && !domain) return json({ error: "需要 lease_token / url / domain 之一" }, 422);
+
+          const db = openDb(dbFile);
+          try {
+            let changes = 0;
+            if (token) {
+              changes = db.query("DELETE FROM audit_leases WHERE token = ?").run(token).changes;
+            } else if (url) {
+              changes = db.query("DELETE FROM audit_leases WHERE url = ?").run(url).changes;
+            } else {
+              changes = db.query("DELETE FROM audit_leases WHERE domain = ?").run(domain).changes;
+            }
+            return json({ ok: true, released: Number(changes) });
+          } finally {
+            db.close();
+          }
         }
 
         if (req.method === "POST" && pathname === "/api/audit/next") {
@@ -410,6 +543,11 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
                 ).run(url, page.fingerprint ?? null, page.html_hash ?? null, promptVersion, model, verdict, confidence, reason, toolKind, now);
               }
+              db.query("DELETE FROM audit_leases WHERE url = ? AND model = ? AND prompt_version = ?").run(
+                url,
+                model,
+                promptVersion,
+              );
               db.exec("COMMIT");
             } catch (error) {
               db.exec("ROLLBACK");

@@ -1,6 +1,11 @@
 import { join } from "node:path";
 import { isKind, loadCommand, saveCommand, type Kind } from "./config.ts";
-import { Scheduler } from "./runner.ts";
+import {
+  Scheduler,
+  type PendingSampleOptions,
+  type SchedulerOptions,
+  type TrancoSampleOptions,
+} from "./runner.ts";
 
 export interface SchedulerServerOptions {
   dbPath?: string;
@@ -8,6 +13,10 @@ export interface SchedulerServerOptions {
   hostname?: string;
   commandFor?: (kind: Kind) => Promise<string>;
   cwd?: string;
+  sampleTranco?: (opts: TrancoSampleOptions) => Promise<string[]>;
+  samplePending?: (opts: PendingSampleOptions) => Promise<string[]>;
+  releasePending?: (domain: string) => Promise<void>;
+  pendingPollMs?: number;
 }
 
 function json(data: unknown, status = 200): Response {
@@ -18,11 +27,16 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
   const dbPath = opts.dbPath ?? process.env.SEA_SCHEDULER_DB ?? join(import.meta.dir, "../data/scheduler.db");
   const hostname = opts.hostname ?? "0.0.0.0";
   const port = opts.port ?? Number(process.env.SEA_SCHEDULER_PORT ?? 8101);
-  const scheduler = new Scheduler({
+  const schedulerOpts: SchedulerOptions = {
     dbPath,
     commandFor: opts.commandFor,
     cwd: opts.cwd,
-  });
+    sampleTranco: opts.sampleTranco,
+    samplePending: opts.samplePending,
+    releasePending: opts.releasePending,
+    pendingPollMs: opts.pendingPollMs,
+  };
+  const scheduler = new Scheduler(schedulerOpts);
 
   const server = Bun.serve({
     hostname,
@@ -53,6 +67,16 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
                 ? null
                 : Number(rawLimit);
             const ids = await scheduler.startTranco({ excludeTop, limit });
+            return json({ ok: true, ids, status: scheduler.getStatus() });
+          }
+          if (body.source === "audit_pending") {
+            if (kind !== "auditor") return json({ error: "待判定队列只支持 auditor" }, 422);
+            const rawLimit = body.limit;
+            const limit =
+              rawLimit === null || rawLimit === undefined || rawLimit === "" || Number(rawLimit) === 0
+                ? null
+                : Number(rawLimit);
+            const ids = await scheduler.startPending({ limit });
             return json({ ok: true, ids, status: scheduler.getStatus() });
           }
           let domains: string[];

@@ -48,6 +48,7 @@ test("scheduler：失败命令记录 exit_code 和错误", async () => {
     dbPath: db,
     commandFor: async () => "echo boom >&2; exit 3",
     cwd: dir,
+    releasePending: async () => {},
   });
   try {
     s.enqueue("auditor", ["x.com"]);
@@ -182,6 +183,87 @@ test("scheduler：Tranco 指定数量 + 无限运行直到停止", async () => {
     expect(stopped.counts.queued).toBe(0);
   } finally {
     s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：auditor 待判定队列指定数量 + 无限等待新页面", async () => {
+  const { dir, db } = tmp();
+  const released: string[] = [];
+  const seenModels: string[] = [];
+  let available: string[] = ["p1.com", "p2.com"];
+  const s = new Scheduler({
+    dbPath: db,
+    commandFor: async (kind) =>
+      kind === "auditor"
+        ? "echo --provider wb2api --model cn:hy4flash-free {domain}"
+        : "echo {domain}",
+    cwd: dir,
+    samplePending: async ({ count, model }) => {
+      seenModels.push(model);
+      return available.splice(0, count);
+    },
+    releasePending: async (domain) => {
+      released.push(domain);
+    },
+    pendingPollMs: 20,
+  });
+  try {
+    s.setConcurrency(2);
+    const ids = await s.startPending({ limit: 2 });
+    expect(ids).toHaveLength(2);
+    expect(seenModels[0]).toBe("wb2api/cn:hy4flash-free");
+    await waitFor(() => s.getStatus().counts.done === 2);
+    expect(s.getStatus().run?.source).toBe("audit_pending");
+    expect(s.getStatus().run?.status).toBe("done");
+    expect(s.getStatus().pending).toBeNull();
+    await waitFor(() => released.length === 2);
+    expect(released.sort()).toEqual(["p1.com", "p2.com"]);
+
+    // 无限模式：先空 → waiting；新页面出现后自动领取并跑
+    available = [];
+    const first = await s.startPending({ limit: null });
+    expect(first).toEqual([]);
+    await waitFor(() => s.getStatus().pending?.waiting === true);
+    available = ["p3.com"];
+    await waitFor(() => s.getStatus().counts.done === 1);
+    expect(s.getStatus().pending?.active).toBe(true);
+    await waitFor(() => released.includes("p3.com"));
+
+    s.stop();
+    const stopped = s.getStatus();
+    expect(stopped.pending?.active).toBe(false);
+    expect(stopped.counts.running).toBe(0);
+    expect(stopped.counts.queued).toBe(0);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：HTTP API 待判定队列来源", async () => {
+  const { dir, db } = tmp();
+  const { server, scheduler } = startSchedulerServer({
+    dbPath: db,
+    port: 0,
+    hostname: "127.0.0.1",
+    commandFor: async () => "echo {domain}",
+    samplePending: async () => ["a.com"],
+    releasePending: async () => {},
+    cwd: dir,
+  });
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const post = (p: string, body: unknown) =>
+      fetch(`${base}${p}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const ok = await post("/api/jobs", { kind: "auditor", source: "audit_pending", limit: 1 });
+    expect(ok.status).toBe(200);
+    await waitFor(() => scheduler.getStatus().counts.done === 1);
+    const badKind = await post("/api/jobs", { kind: "blender", source: "audit_pending", limit: 1 });
+    expect(badKind.status).toBe(422);
+  } finally {
+    server.stop(true);
+    scheduler.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

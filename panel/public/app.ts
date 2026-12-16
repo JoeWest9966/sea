@@ -26,12 +26,21 @@ interface TrancoStatus {
   error: string | null;
 }
 
+interface PendingStatus {
+  active: boolean;
+  limit: number | null;
+  enqueued: number;
+  waiting: boolean;
+  error: string | null;
+}
+
 interface SchedulerStatus {
   concurrency: number;
   counts: { queued: number; running: number; done: number; failed: number };
   running: number;
   active: boolean;
   tranco: TrancoStatus | null;
+  pending: PendingStatus | null;
   jobs: Job[];
 }
 
@@ -118,8 +127,10 @@ function setupScheduler(): void {
   const source = $<HTMLSelectElement>("source");
   const domainsField = $<HTMLElement>("domains-field");
   const trancoFields = $<HTMLElement>("tranco-fields");
+  const pendingFields = $<HTMLElement>("pending-fields");
   const excludeTop = $<HTMLInputElement>("exclude-top");
   const limit = $<HTMLInputElement>("limit");
+  const auditLimit = $<HTMLInputElement>("audit-limit");
   const domains = $<HTMLTextAreaElement>("domains");
   const msg = $<HTMLParagraphElement>("msg");
   const statusLine = $<HTMLSpanElement>("status-line");
@@ -144,14 +155,28 @@ function setupScheduler(): void {
 
   let concurrencyTouched = false;
 
+  const trancoOption = source.querySelector<HTMLOptionElement>('option[value="tranco"]')!;
+  const pendingOption = source.querySelector<HTMLOptionElement>('option[value="audit_pending"]')!;
+
   function syncSource(): void {
-    if (kind.value === "auditor") source.value = "list";
-    const tranco = source.value === "tranco" && kind.value === "blender";
-    domainsField.hidden = tranco;
+    const isAuditor = kind.value === "auditor";
+    trancoOption.hidden = isAuditor;
+    trancoOption.disabled = isAuditor;
+    pendingOption.hidden = !isAuditor;
+    pendingOption.disabled = !isAuditor;
+    if (isAuditor && source.value === "tranco") source.value = "audit_pending";
+    if (!isAuditor && source.value === "audit_pending") source.value = "list";
+    const tranco = source.value === "tranco" && !isAuditor;
+    const pending = source.value === "audit_pending" && isAuditor;
+    domainsField.hidden = tranco || pending;
     trancoFields.hidden = !tranco;
-    source.disabled = kind.value === "auditor";
+    pendingFields.hidden = !pending;
   }
-  kind.addEventListener("change", syncSource);
+  kind.addEventListener("change", () => {
+    if (kind.value === "auditor") source.value = "audit_pending";
+    else if (source.value === "audit_pending") source.value = "list";
+    syncSource();
+  });
   source.addEventListener("change", syncSource);
   syncSource();
 
@@ -195,8 +220,13 @@ function setupScheduler(): void {
         : s.tranco?.error
           ? ` · Tranco 错误：${s.tranco.error}`
           : "";
+      const pending = s.pending?.active
+        ? ` · 待判定运行中（已入队 ${s.pending.enqueued}${s.pending.waiting ? "，等待新页面" : ""}）`
+        : s.pending?.error
+          ? ` · 待判定错误：${s.pending.error}`
+          : "";
       statusLine.textContent =
-        `并发 ${s.concurrency} · 运行 ${s.counts.running} · 排队 ${s.counts.queued} · 完成 ${s.counts.done} · 失败 ${s.counts.failed}${tranco}`;
+        `并发 ${s.concurrency} · 运行 ${s.counts.running} · 排队 ${s.counts.queued} · 完成 ${s.counts.done} · 失败 ${s.counts.failed}${tranco}${pending}`;
       if (!concurrencyTouched && document.activeElement !== concurrency) {
         concurrency.value = String(s.concurrency);
       }
@@ -233,6 +263,24 @@ function setupScheduler(): void {
 
   $("start").addEventListener("click", async () => {
     try {
+      if (source.value === "audit_pending" && kind.value === "auditor") {
+        const rawLimit = auditLimit.value.trim();
+        const res = await api<{ ids: number[] }>("/jobs", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "auditor",
+            source: "audit_pending",
+            limit: rawLimit === "" ? null : Number(rawLimit),
+          }),
+        });
+        say(
+          rawLimit === "" || Number(rawLimit) === 0
+            ? `待判定无限任务已启动（首批 ${res.ids.length} 个）`
+            : `已加入 ${res.ids.length} 个待判定任务`,
+        );
+        await refresh();
+        return;
+      }
       if (source.value === "tranco" && kind.value === "blender") {
         const exclude = Number(excludeTop.value);
         const rawLimit = limit.value.trim();

@@ -28,7 +28,7 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
   const { dir, file } = tempDb();
   const csv = join(dir, "tranco.csv");
   writeFileSync(csv, "1,a.com\n2,b.com\n3,c.com\n4,d.com\n5,e.com\n");
-  const server = startDbApiServer({ dbPath: file, token: "secret", port: 0, hostname: "127.0.0.1", trancoCsv: csv });
+  const server = startDbApiServer({ dbPath: file, token: "secret", port: 0, hostname: "127.0.0.1", trancoCsv: csv, leaseTtlMs: 80 });
   try {
     const base = `http://127.0.0.1:${server.port}`;
     const post = (path: string, body: unknown, token = "secret") =>
@@ -127,6 +127,47 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       reason: "x",
     });
     expect(badVerdict.status).toBe(422);
+
+    // 待判定队列 + 租约：原子占位、释放、超时回收、close 释放
+    const leaseModel = "lease/model";
+    const claim1 = (await (
+      await post("/api/audit/pending", { model: leaseModel, prompt_version: "v1", count: 5 })
+    ).json()) as { domains: string[]; items: { domain: string; url: string; lease_token: string }[] };
+    expect(claim1.domains).toEqual(["a.com"]);
+    expect(claim1.items[0]?.url).toBe("https://a.com");
+    const claim2 = (await (
+      await post("/api/audit/pending", { model: leaseModel, prompt_version: "v1", count: 5 })
+    ).json()) as { domains: string[] };
+    expect(claim2.domains).toEqual([]);
+
+    const rel = (await (await post("/api/audit/release", { domain: "a.com" })).json()) as { ok: boolean; released: number };
+    expect(rel.released).toBe(1);
+    const claim3 = (await (
+      await post("/api/audit/pending", { model: leaseModel, prompt_version: "v1", count: 5 })
+    ).json()) as { domains: string[] };
+    expect(claim3.domains).toEqual(["a.com"]);
+
+    // 等租约过期后可重新领取
+    await Bun.sleep(120);
+    const claim4 = (await (
+      await post("/api/audit/pending", { model: leaseModel, prompt_version: "v1", count: 5 })
+    ).json()) as { domains: string[] };
+    expect(claim4.domains).toEqual(["a.com"]);
+
+    // close 会释放租约且已判后不再待判
+    const closeLease = await post("/api/audit/close", {
+      model: leaseModel,
+      prompt_version: "v1",
+      url: "https://a.com",
+      verdict: "1",
+      confidence: 0.9,
+      reason: "ok",
+    });
+    expect(closeLease.status).toBe(200);
+    const claim5 = (await (
+      await post("/api/audit/pending", { model: leaseModel, prompt_version: "v1", count: 5 })
+    ).json()) as { domains: string[] };
+    expect(claim5.domains).toEqual([]);
 
     // Tranco 采样：排除前 2 名（a,b），排除库里已有（a.com, b.com 已在 pages，再加 d.com 进 pages）
     addPage(file, { url: "https://d.com", domain: "d.com" });

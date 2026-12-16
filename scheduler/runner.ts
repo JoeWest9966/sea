@@ -28,12 +28,24 @@ export interface TrancoSampleOptions {
   exclude: string[];
 }
 
+export interface PendingSampleOptions {
+  model: string;
+  promptVersion: string;
+  count: number;
+}
+
 export interface SchedulerOptions {
   dbPath: string;
   /** 测试可注入；默认读 scheduler/<kind>.json */
   commandFor?: (kind: Kind) => Promise<string>;
   /** 测试可注入；默认调远程 dbapi 的 /api/tranco/sample */
   sampleTranco?: (opts: TrancoSampleOptions) => Promise<string[]>;
+  /** 测试可注入；默认调远程 dbapi 的 /api/audit/pending */
+  samplePending?: (opts: PendingSampleOptions) => Promise<string[]>;
+  /** 测试可注入；默认调远程 dbapi 的 /api/audit/release */
+  releasePending?: (domain: string) => Promise<void>;
+  /** 待判为空时的轮询间隔（毫秒） */
+  pendingPollMs?: number;
   cwd?: string;
 }
 
@@ -45,6 +57,14 @@ export interface TrancoStatus {
   error: string | null;
 }
 
+export interface PendingStatus {
+  active: boolean;
+  limit: number | null;
+  enqueued: number;
+  waiting: boolean;
+  error: string | null;
+}
+
 export interface Status {
   concurrency: number;
   counts: StatusCounts;
@@ -52,6 +72,7 @@ export interface Status {
   active: boolean;
   run: Run | null;
   tranco: TrancoStatus | null;
+  pending: PendingStatus | null;
   jobs: Job[];
 }
 
@@ -70,12 +91,61 @@ async function remoteSampleTranco(opts: TrancoSampleOptions): Promise<string[]> 
   return data.domains.map(String);
 }
 
+function parseAuditModel(command: string): { model: string; promptVersion: string } {
+  const provider = command.match(/--provider\s+(\S+)/)?.[1]?.replace(/^['"]|['"]$/g, "");
+  const model = command.match(/--model\s+(\S+)/)?.[1]?.replace(/^['"]|['"]$/g, "");
+  return {
+    model: provider && model ? `${provider}/${model}` : (model ?? "unknown"),
+    promptVersion: process.env.SEA_PROMPT_VERSION ?? "v1",
+  };
+}
+
+async function remoteSamplePending(opts: PendingSampleOptions): Promise<string[]> {
+  const remote = loadRemoteDb();
+  if (!remote) throw new Error("未配置远程 dbapi（data/remote.json），无法领取待判定域名");
+  const res = await fetch(`${remote.url}/api/audit/pending`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
+    body: JSON.stringify({
+      model: opts.model,
+      prompt_version: opts.promptVersion,
+      count: opts.count,
+    }),
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = (await res.json().catch(() => ({}))) as { domains?: unknown; error?: string };
+  if (!res.ok) throw new Error(data.error ?? `dbapi HTTP ${res.status}`);
+  if (!Array.isArray(data.domains)) throw new Error("dbapi 返回的 domains 不合法");
+  return data.domains.map(String);
+}
+
+async function remoteReleasePending(domain: string): Promise<void> {
+  const remote = loadRemoteDb();
+  if (!remote) return;
+  await fetch(`${remote.url}/api/audit/release`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
+    body: JSON.stringify({ domain }),
+    signal: AbortSignal.timeout(10000),
+  }).catch(() => undefined);
+}
+
 interface TrancoState {
   active: boolean;
   excludeTop: number;
   limit: number | null;
   enqueued: number;
   seen: Set<string>;
+  fetching: boolean;
+  error: string | null;
+  runId: number;
+}
+
+interface PendingState {
+  active: boolean;
+  limit: number | null;
+  enqueued: number;
+  waiting: boolean;
   fetching: boolean;
   error: string | null;
   runId: number;
@@ -88,15 +158,23 @@ export class Scheduler {
   private cancelled = new Set<number>();
   private commandFor: (kind: Kind) => Promise<string>;
   private sampleTranco: (opts: TrancoSampleOptions) => Promise<string[]>;
+  private samplePending: (opts: PendingSampleOptions) => Promise<string[]>;
+  private releasePending: (domain: string) => Promise<void>;
+  private pendingPollMs: number;
   private cwd: string;
   private concurrency: number;
   private tranco: TrancoState | null = null;
+  private pending: PendingState | null = null;
+  private pendingTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
   constructor(opts: SchedulerOptions) {
     this.db = openSchedulerDb(opts.dbPath);
     this.commandFor = opts.commandFor ?? loadCommand;
     this.sampleTranco = opts.sampleTranco ?? remoteSampleTranco;
+    this.samplePending = opts.samplePending ?? remoteSamplePending;
+    this.releasePending = opts.releasePending ?? remoteReleasePending;
+    this.pendingPollMs = opts.pendingPollMs ?? 2000;
     this.cwd = opts.cwd ?? ROOT;
     this.concurrency = this.readConcurrency();
 
@@ -210,9 +288,100 @@ export class Scheduler {
       finishRun(this.db, t.runId, "failed");
     } finally {
       t.fetching = false;
-      if (!this.closed) this.pump();
+      if (!this.closed) this.pumpJobs();
     }
     return ids;
+  }
+
+  /** auditor 待判定队列：limit=null 表示无限（没待判就轮询等待新页面，直到 stop）。 */
+  async startPending(opts: { limit: number | null }): Promise<number[]> {
+    const limit = opts.limit;
+    if (limit !== null && (!Number.isInteger(limit) || limit < 1)) throw new Error("数量必须是 >= 1 的整数，或留空表示无限");
+    if (this.pending?.active) throw new Error("已有待判定无限任务运行中，请先停止");
+
+    if (limit !== null) {
+      if (limit > 10000) throw new Error("单次数量最多 10000");
+      const runId = createRun(this.db, { kind: "auditor", source: "audit_pending", total: limit, limit });
+      try {
+        const domains = await this.claimPending(limit);
+        if (domains.length === 0) {
+          finishRun(this.db, runId, "done");
+          return [];
+        }
+        return this.enqueue("auditor", domains, runId);
+      } catch (err) {
+        finishRun(this.db, runId, "failed");
+        throw err;
+      }
+    }
+
+    const runId = createRun(this.db, { kind: "auditor", source: "audit_pending", total: null, limit: null });
+    this.pending = {
+      active: true,
+      limit: null,
+      enqueued: 0,
+      waiting: false,
+      fetching: false,
+      error: null,
+      runId,
+    };
+    return this.fillPending();
+  }
+
+  private async claimPending(count: number): Promise<string[]> {
+    const template = await this.commandFor("auditor");
+    const { model, promptVersion } = parseAuditModel(template);
+    return this.samplePending({ model, promptVersion, count });
+  }
+
+  private schedulePendingPoll(): void {
+    if (this.pendingTimer || !this.pending?.active) return;
+    this.pendingTimer = setTimeout(() => {
+      this.pendingTimer = null;
+      if (this.pending?.active) {
+        this.pending.waiting = false;
+        void this.fillPending();
+      }
+    }, this.pendingPollMs);
+  }
+
+  private async fillPending(): Promise<number[]> {
+    const p = this.pending;
+    if (!p?.active || p.fetching || p.waiting) return [];
+    const pending = this.queue.length + this.running.size;
+    const target = Math.max(2, this.concurrency * 2);
+    if (pending >= target) return [];
+    const batch = target - pending;
+    p.fetching = true;
+    const ids: number[] = [];
+    try {
+      const domains = await this.claimPending(batch);
+      if (!p.active) return ids;
+      for (const d of domains) {
+        if (!validDomain(d)) continue;
+        const id = insertJob(this.db, "auditor", d, p.runId);
+        this.queue.push(id);
+        ids.push(id);
+        p.enqueued += 1;
+      }
+      if (domains.length === 0) {
+        p.waiting = true;
+        this.schedulePendingPoll();
+      }
+    } catch (err) {
+      p.error = err instanceof Error ? err.message : String(err);
+      p.active = false;
+      finishRun(this.db, p.runId, "failed");
+    } finally {
+      p.fetching = false;
+      if (!this.closed) this.pumpJobs();
+    }
+    return ids;
+  }
+
+  private releaseAuditor(job: Job): void {
+    if (job.kind !== "auditor") return;
+    void this.releasePending(job.domain).catch(() => undefined);
   }
 
   getStatus(): Status {
@@ -227,6 +396,15 @@ export class Scheduler {
           error: this.tranco.error,
         }
       : null;
+    const pending = this.pending
+      ? {
+          active: this.pending.active,
+          limit: this.pending.limit,
+          enqueued: this.pending.enqueued,
+          waiting: this.pending.waiting,
+          error: this.pending.error,
+        }
+      : null;
     return {
       concurrency: this.concurrency,
       counts,
@@ -234,25 +412,42 @@ export class Scheduler {
       active: this.running.size > 0 || this.queue.length > 0,
       run,
       tranco,
+      pending,
       jobs: listJobs(this.db),
     };
   }
 
   stop(): void {
+    if (this.pendingTimer) {
+      clearTimeout(this.pendingTimer);
+      this.pendingTimer = null;
+    }
     if (this.tranco) {
       this.tranco.active = false;
       finishRun(this.db, this.tranco.runId, "stopped");
     }
+    if (this.pending) {
+      this.pending.active = false;
+      finishRun(this.db, this.pending.runId, "stopped");
+    }
+    // 停止前把 auditor 的租约释放掉（排队中 + 运行中）
+    const queuedAuditor = this.db
+      .query("SELECT id, kind, domain FROM jobs WHERE status = 'queued' AND kind = 'auditor'")
+      .all() as Job[];
+    for (const job of queuedAuditor) this.releaseAuditor(job);
+
     deleteQueuedJobs(this.db);
     this.queue = [];
     for (const [id, proc] of this.running) {
+      const job = getJob(this.db, id);
       this.cancelled.add(id);
       if (proc) proc.kill("SIGTERM");
+      if (job) this.releaseAuditor(job);
       markFinished(this.db, id, "failed", null, "已停止", null);
     }
     this.running.clear();
     const run = currentRun(this.db);
-    if (run && run.status === "running" && !this.tranco?.active) {
+    if (run && run.status === "running" && !this.tranco?.active && !this.pending?.active) {
       finishRun(this.db, run.id, "stopped");
     }
     pruneJobs(this.db);
@@ -265,9 +460,12 @@ export class Scheduler {
   }
 
   private maybeFinishRun(): void {
-    if (this.tranco?.active) return;
     const run = currentRun(this.db);
     if (!run || run.status !== "running") return;
+    const activeInfinite =
+      (this.tranco?.active && this.tranco.runId === run.id) ||
+      (this.pending?.active && this.pending.runId === run.id);
+    if (activeInfinite) return;
     if (run.queued === 0 && run.running === 0) {
       const latest = getRun(this.db, run.id);
       if (latest && latest.queued === 0 && latest.running === 0) finishRun(this.db, run.id, "done");
@@ -276,6 +474,11 @@ export class Scheduler {
 
   private pump(): void {
     if (this.tranco?.active) void this.fillTranco();
+    if (this.pending?.active && !this.pending.fetching && !this.pending.waiting) void this.fillPending();
+    this.pumpJobs();
+  }
+
+  private pumpJobs(): void {
     while (this.running.size < this.concurrency && this.queue.length > 0) {
       const id = this.queue.shift()!;
       const job = getJob(this.db, id);
@@ -302,6 +505,7 @@ export class Scheduler {
       this.running.delete(job.id);
       if (this.closed) return;
       markFinished(this.db, job.id, "failed", null, err instanceof Error ? err.message : String(err), null);
+      this.releaseAuditor(job);
       this.maybeFinishRun();
       this.pump();
       return;
@@ -310,6 +514,7 @@ export class Scheduler {
     if (this.cancelled.has(job.id)) {
       proc.kill("SIGTERM");
       this.running.delete(job.id);
+      this.releaseAuditor(job);
       this.pump();
       return;
     }
@@ -329,6 +534,7 @@ export class Scheduler {
       }
     } finally {
       this.running.delete(job.id);
+      this.releaseAuditor(job);
       if (!this.closed) {
         this.maybeFinishRun();
         this.pump();

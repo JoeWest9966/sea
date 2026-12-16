@@ -23,3 +23,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_audits_sig
 
 CREATE INDEX IF NOT EXISTS idx_audits_verdict ON audits (verdict);
 CREATE INDEX IF NOT EXISTS idx_audits_url ON audits (url);
+
+-- dbapi 侧租约表：scheduler 领取待判域名时原子占位，完成/失败/超时释放
+CREATE TABLE IF NOT EXISTS audit_leases (
+  url            TEXT NOT NULL,
+  domain         TEXT NOT NULL,
+  model          TEXT NOT NULL,
+  prompt_version TEXT NOT NULL,
+  signature      TEXT NOT NULL,
+  token          TEXT NOT NULL,
+  expires_at     INTEGER NOT NULL,
+  created_at     TEXT NOT NULL,
+  PRIMARY KEY (url, model, prompt_version)
+);
