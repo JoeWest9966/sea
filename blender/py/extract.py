@@ -150,7 +150,8 @@ def extract_one(url: str, *, timeout: int, max_bytes: int, max_text: int) -> dic
 
     html = resp.html or ""
     out["url"] = resp.url
-    out["domain"] = _domain_of(resp.url or requested)
+    # domain 始终是请求域名；跳转后的最终地址只记在 url(final_url) 里
+    out["domain"] = _domain_of(requested)
     out["http_status"] = int(resp.status)
     out["html_hash"] = hashlib.sha1(html.encode("utf-8", "ignore")).hexdigest() if html else None
     if resp.headers:

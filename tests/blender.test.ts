@@ -61,6 +61,7 @@ beforeAll(() => {
       if (path === "/article.html") {
         return new Response(ARTICLE_HTML, { headers: { "content-type": "text/html; charset=utf-8" } });
       }
+      if (path === "/redirect") return Response.redirect(`${base}/tool.html`, 302);
       if (path === "/403") return new Response("Forbidden", { status: 403 });
       return new Response("not found", { status: 404 });
     },
@@ -146,6 +147,21 @@ describe("blender capture", () => {
     expect(r2.fingerprint).toBe(r1.fingerprint);
     expect(r2.changed).toBe(false);
     expect(r2.fetch_count).toBe(2);
+  });
+
+  test("跨域跳转：domain 保留请求域名，最终地址记 final_url", async () => {
+    const dbFile = join(tmp, "t-redirect.db");
+    const requested = `http://localhost:${server.port}/redirect`;
+    const r = await capture(requested, { dbPath: dbFile });
+    expect(r.error).toBeNull();
+    expect(r.requested_url).toBe(requested);
+    expect(r.url).toContain(`http://127.0.0.1:${server.port}/tool.html`);
+    expect(r.domain).toBe("localhost");
+    const db = openDb(dbFile);
+    const row = getPage(db, requested);
+    expect(row?.domain).toBe("localhost");
+    expect(row?.url).toContain(`http://127.0.0.1:${server.port}/tool.html`);
+    db.close();
   });
 
   test("403 is recorded, not fabricated", async () => {
