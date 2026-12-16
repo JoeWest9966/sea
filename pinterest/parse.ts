@@ -82,7 +82,7 @@ export function hostFromCite(cite: string): string | null {
   return plain?.[1]?.toLowerCase() ?? null;
 }
 
-/** Google 结果是不是 pinterest.* 域名。 */
+/** 搜索结果是不是 pinterest.* 域名。 */
 export function isPinterestResult(r: SerpResult): boolean {
   const host = hostFromCite(r.cite) ?? hostFromCite(r.text);
   return host ? isPinterestHost(host) : false;
@@ -166,7 +166,7 @@ function canonicalPinUrl(input: string): string | null {
   }
 }
 
-/** 从 Google 跳转最终 URL / 登录 redirect(next=...) / Pin URL 中提取 Pin 地址。 */
+/** 从 搜索跳转最终 URL / 登录 redirect(next=...) / Pin URL 中提取 Pin 地址。 */
 export function extractPinUrl(input: string): string | null {
   if (!input) return null;
   const direct = canonicalPinUrl(input);
@@ -242,7 +242,7 @@ export function parsePinPage(html: string, pageUrl: string): PinMeta {
   };
 }
 
-/** 从 Google 结果文本里提取日期（绝对日期 / 相对日期），返回最新的一个。 */
+/** 从 搜索结果文本里提取日期（绝对日期 / 相对日期），返回最新的一个。 */
 export function extractLatestDate(text: string, now: Date): Date | null {
   const found: number[] = [];
   const monthRe = /\b(Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t|tember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+(\d{1,2}),?\s+(\d{4})\b/gi;
@@ -314,7 +314,7 @@ export function pinMatchesDomain(pin: PinMeta, domainInput: string): boolean {
   if (src && (src === domain || src.endsWith(`.${domain}`))) return true;
   const text = `${pin.title} ${pin.description} ${pin.accountUrl ?? ""}`.toLowerCase();
   if (text.includes(domain)) return true;
-  // Google site: 对品牌名常返回 "Mary Maxim" 这种拆词结果（文本里没有 .com）；
+  // DuckDuckGo site: 对品牌名常返回 "Mary Maxim" 这种拆词结果（文本里没有 .com）；
   // 用去分隔符后的品牌串兜底，但短品牌不走这条避免误伤。
   const brand = compactText(domain.split(".")[0] ?? "");
   if (brand.length < 4) return false;

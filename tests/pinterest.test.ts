@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { checkDomain } from "../pinterest/checker.ts";
+import { decodeDdgHref, parseDuckDuckGoHtml, parseDuckDuckGoLite, searchDuckDuckGoPins } from "../pinterest/ddg.ts";
 import {
   extractLatestDate,
   extractPinUrl,
@@ -157,7 +158,7 @@ test("pinterest：无结果 → 0/0；验证码 → unknown", async () => {
 
   const cap = await checkDomain("marymaxim.com", {
     now: () => now,
-    search: async () => ({ status: "captcha", results: [], pinUrls: [], error: "Google 验证码" }),
+    search: async () => ({ status: "captcha", results: [], pinUrls: [], error: "DuckDuckGo 反爬验证" }),
     fetchPin: async () => "",
   });
   expect(cap.status).toBe("unknown");
@@ -191,4 +192,58 @@ test("pinterest：模糊 Pinterest 结果不误判；部分失败记 unknown", a
   expect(partial.status).toBe("unknown");
   expect(partial.has_pin).toBe(1);
   expect(partial.recent_3m).toBe(0);
+});
+
+
+test("pinterest：解析 DuckDuckGo HTML/Lite 结果页", () => {
+  const html = `<div class="result results_links">
+<h2 class="result__title"><a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.pinterest.com%2Fpin%2Fmary-maxim--603341681320392268%2F&amp;rut=abc">Crochet Pattern for Mary Maxim</a></h2>
+<a class="result__url" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.pinterest.com%2Fpin%2Fmary-maxim--603341681320392268%2F">www.pinterest.com › pin</a>
+<a class="result__snippet" href="#">Dec 7, 2026 - Create your own crochet project</a>
+</div>`;
+  const results = parseDuckDuckGoHtml(html);
+  expect(results.length).toBe(1);
+  expect(results[0]!.title).toBe("Crochet Pattern for Mary Maxim");
+  expect(results[0]!.href).toBe("https://www.pinterest.com/pin/mary-maxim--603341681320392268/");
+  expect(results[0]!.cite).toBe("www.pinterest.com › pin");
+  expect(results[0]!.text).toContain("Create your own");
+  expect(decodeDdgHref("//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.pinterest.com%2Fpin%2Fx--1%2F&rut=z")).toBe(
+    "https://www.pinterest.com/pin/x--1/",
+  );
+
+  const lite = `<table><tr><td>1.</td><td><a rel="nofollow" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.pinterest.com%2Fpin%2Flite--2%2F" class="result-link">Mary Maxim Lite</a></td></tr>
+<tr><td></td><td class="result-snippet">Crochet pattern</td></tr>
+<tr><td></td><td><span class="link-text">www.pinterest.com</span></td></tr></table>`;
+  const liteResults = parseDuckDuckGoLite(lite);
+  expect(liteResults.length).toBe(1);
+  expect(liteResults[0]!.href).toBe("https://www.pinterest.com/pin/lite--2/");
+  expect(liteResults[0]!.text).toBe("Crochet pattern");
+  expect(liteResults[0]!.cite).toBe("www.pinterest.com");
+});
+
+test("pinterest：DuckDuckGo 挑战页记 captcha，不误判为 0", async () => {
+  const challenge = await searchDuckDuckGoPins("site:pinterest.com marymaxim.com", {
+    fetchText: async () => ({ status: 202, body: "Unfortunately, bots use DuckDuckGo too. Select all squares containing a duck" }),
+  });
+  expect(challenge.status).toBe("captcha");
+  expect(challenge.results.length).toBe(0);
+  expect(challenge.error).toContain("DuckDuckGo");
+
+  const res = await checkDomain("marymaxim.com", {
+    search: async () => challenge,
+    fetchPin: async () => "",
+  });
+  expect(res.status).toBe("unknown");
+  expect(res.reason).toContain("DuckDuckGo 反爬验证");
+
+  const ok = await searchDuckDuckGoPins("site:pinterest.com marymaxim.com", {
+    fetchText: async () => ({
+      status: 200,
+      body: `<a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.pinterest.com%2Fpin%2Fx--1%2F">Mary Maxim</a>
+<span class="result__url">www.pinterest.com</span><div class="result__snippet">Crochet</div>`,
+    }),
+  });
+  expect(ok.status).toBe("ok");
+  expect(ok.results.length).toBe(1);
+  expect(ok.pinUrls).toEqual(["https://www.pinterest.com/pin/x--1/"]);
 });

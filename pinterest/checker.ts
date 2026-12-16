@@ -1,9 +1,8 @@
-import { searchGooglePins, type SearchOutcome } from "./google.ts";
+import { searchDuckDuckGoPins, type SearchOutcome } from "./ddg.ts";
 import { fetchPinHtml } from "./http.ts";
 import {
   decodeHtml,
   extractLatestDate,
-  formatUsDate,
   isPinterestResult,
   isWithinMonths,
   normalizeDomain,
@@ -14,7 +13,7 @@ import {
 import type { PinterestCheckInput } from "./store.ts";
 
 export interface CheckDeps {
-  search?: (query: string, opts: { tbs?: string; proxy?: string }) => Promise<SearchOutcome>;
+  search?: (query: string, opts: { recent?: boolean; proxy?: string }) => Promise<SearchOutcome>;
   fetchPin?: (url: string, opts: { proxy?: string }) => Promise<string>;
   now?: () => Date;
   proxies?: string[];
@@ -30,20 +29,20 @@ interface SearchAttempt {
 }
 
 function describeSearchFailure(o: SearchOutcome): string {
-  return o.error ?? (o.status === "captcha" ? "Google 验证码" : "搜索失败");
+  return o.error ?? (o.status === "captcha" ? "DuckDuckGo 反爬验证" : "搜索失败");
 }
 
-/** 查一个域名：Google site:pinterest.com 找 Pin → 抓 Pin 页核对日期/来源/账号。 */
+/** 查一个域名：DuckDuckGo site:pinterest.com 找 Pin → 抓 Pin 页核对日期/来源/账号。 */
 export async function checkDomain(domainInput: string, deps: CheckDeps = {}): Promise<PinterestCheckResult> {
   const domain = normalizeDomain(domainInput);
   const now = deps.now?.() ?? new Date();
-  const search = deps.search ?? ((query, opts) => searchGooglePins(query, { ...opts, timeoutMs: deps.timeoutMs }));
+  const search = deps.search ?? ((query, opts) => searchDuckDuckGoPins(query, { ...opts, timeoutMs: deps.timeoutMs }));
   const fetchPin = deps.fetchPin ?? ((url, opts) => fetchPinHtml(url, { proxy: opts.proxy, timeoutMs: deps.timeoutMs }));
   const maxCandidates = deps.maxCandidates ?? 3;
   const proxies = deps.proxies && deps.proxies.length > 0 ? deps.proxies : [""];
   let proxyCursor = 0;
 
-  async function searchWithRetry(query: string, tbs?: string): Promise<SearchAttempt> {
+  async function searchWithRetry(query: string, recent?: boolean): Promise<SearchAttempt> {
     let last: SearchAttempt = {
       outcome: { status: "error", results: [], pinUrls: [], error: "未执行搜索" },
       proxy: proxies[0],
@@ -51,7 +50,7 @@ export async function checkDomain(domainInput: string, deps: CheckDeps = {}): Pr
     const attempts = proxies.length > 1 ? proxies.length : 1;
     for (let i = 0; i < attempts; i += 1) {
       const proxy = proxies[proxyCursor % proxies.length] ?? "";
-      const outcome = await search(query, { tbs, proxy: proxy || undefined });
+      const outcome = await search(query, { recent, proxy: proxy || undefined });
       last = { outcome, proxy: proxy || undefined };
       if (outcome.status === "ok") return last;
       if (proxies.length > 1) proxyCursor = (proxyCursor + 1) % proxies.length;
@@ -61,12 +60,9 @@ export async function checkDomain(domainInput: string, deps: CheckDeps = {}): Pr
   }
 
   const q = `site:pinterest.com ${domain}`;
-  const cutoff = new Date(now.getTime());
-  cutoff.setMonth(cutoff.getMonth() - 3);
-  const tbs = `cdr:1,cd_min:${formatUsDate(cutoff)},cd_max:${formatUsDate(now)}`;
-  const queries: { label: string; tbs?: string }[] = [
+  const queries: { label: string; recent?: boolean }[] = [
     { label: "all" },
-    { label: "recent", tbs },
+    { label: "recent", recent: true },
   ];
 
   const verified: PinMeta[] = [];
@@ -81,20 +77,20 @@ export async function checkDomain(domainInput: string, deps: CheckDeps = {}): Pr
   let fetchedUsable = 0;
 
   for (const item of queries) {
-    const attempt = await searchWithRetry(q, item.tbs);
+    const attempt = await searchWithRetry(q, item.recent);
     if (attempt.outcome.status !== "ok") {
       failures.push(`${item.label}: ${describeSearchFailure(attempt.outcome)}`);
       continue;
     }
     const pinterestResults = attempt.outcome.results.filter(isPinterestResult);
     if (pinterestResults.length > 0) {
-      if (item.tbs) serpRecentHits += pinterestResults.length;
+      if (item.recent) serpRecentHits += pinterestResults.length;
       else serpPinterestHits += pinterestResults.length;
     }
     for (const r of pinterestResults) {
       const d = extractLatestDate(decodeHtml(`${r.title} ${r.text}`), now);
       if (d) serpDates.push(d);
-      const acct = r.text.match(/pinterest\.[a-z.]+\s*[·›]\s*([A-Za-z0-9_.-]+)/i) ?? r.href.match(/pinterest\.[a-z.]+\/([A-Za-z0-9_.-]+)/i);
+      const acct = `${r.text} ${r.cite} ${r.href}`.match(/pinterest\.[a-z.]+\s*[·›]\s*([A-Za-z0-9_.-]+)/i) ?? r.href.match(/pinterest\.[a-z.]+\/([A-Za-z0-9_.-]+)/i);
       if (acct?.[1] && !["pin", "ideas", "search", "login"].includes(acct[1].toLowerCase())) {
         serpAccounts.add(`https://www.pinterest.com/${acct[1]}/`);
       }
@@ -132,7 +128,7 @@ export async function checkDomain(domainInput: string, deps: CheckDeps = {}): Pr
   const pinDates = uniquePins
     .map((p) => (p.createdAtMs !== null ? new Date(p.createdAtMs) : null))
     .filter((d): d is Date => d !== null);
-  // 优先用 Pin 页的真实创建时间；Pin 页抓不到时退回 Google 摘要日期（近似，但能区分近 3 个月）
+  // 优先用 Pin 页的真实创建时间；Pin 页抓不到时退回 DuckDuckGo 摘要日期（近似，但能区分近 3 个月）
   const sortDesc = (a: Date, b: Date): number => b.getTime() - a.getTime();
   const latestDate = [...pinDates].sort(sortDesc)[0] ?? [...serpDates].sort(sortDesc)[0] ?? null;
   const account = uniquePins.find((p) => p.accountUrl)?.accountUrl ?? [...serpAccounts][0] ?? null;
@@ -147,7 +143,7 @@ export async function checkDomain(domainInput: string, deps: CheckDeps = {}): Pr
   if (failures.length > 0) {
     if (hasPin === 1 && recent3m === 1) {
       status = "ok";
-      reason = `Google 有结果，近 3 个月有 Pin${pinDates.length > 0 ? `（Pin 页最新 ${new Date(Math.max(...pinDates.map((d) => d.getTime()))).toISOString().slice(0, 10)}）` : ""}`;
+      reason = `DuckDuckGo 有结果，近 3 个月有 Pin${pinDates.length > 0 ? `（Pin 页最新 ${new Date(Math.max(...pinDates.map((d) => d.getTime()))).toISOString().slice(0, 10)}）` : ""}`;
     } else {
       status = "unknown";
       reason = `搜索失败：${failures[0]}`;
@@ -157,14 +153,14 @@ export async function checkDomain(domainInput: string, deps: CheckDeps = {}): Pr
     reason = "Pin 详情页抓取失败";
   } else {
     const parts: string[] = [];
-    parts.push(hasPin === 1 ? `有 Pin（Google 结果 ${serpPinterestHits} 条` : "Google 未发现 Pin");
+    parts.push(hasPin === 1 ? `有 Pin（DuckDuckGo 结果 ${serpPinterestHits} 条` : "DuckDuckGo 未发现 Pin");
     if (hasPin === 1) {
       parts[parts.length - 1] += `，Pin 页核实 ${uniquePins.length} 个）`;
     }
     if (hasPin === 1) {
       parts.push(recent3m === 1 ? "近 3 个月有" : "近 3 个月无");
       if (latestDate) parts.push(`最新 ${latestDate.toISOString().slice(0, 10)}`);
-      if (pinPageUnusable) parts.push("Pin 页不可用，日期取自 Google 摘要");
+      if (pinPageUnusable) parts.push("Pin 页不可用，日期取自 DuckDuckGo 摘要");
     }
     reason = parts.join("，");
   }
@@ -183,7 +179,7 @@ export async function checkDomain(domainInput: string, deps: CheckDeps = {}): Pr
   };
 }
 
-/** 保留给报告的日期兜底解析：从 Google snippet 文本解析最新日期。 */
+/** 保留给报告的日期兜底解析：从搜索摘要文本解析最新日期。 */
 export function dateFromSnippet(text: string, now: Date): Date | null {
   return extractLatestDate(decodeHtml(text), now);
 }

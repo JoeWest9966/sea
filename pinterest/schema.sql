@@ -1,4 +1,4 @@
--- pinterest 验证层：Google site:pinterest.com 查询 + Pin 详情页核对结果
+-- pinterest 验证层：DuckDuckGo site:pinterest.com 查询 + Pin 详情页核对结果
 -- 每个工具站域名保留最新一条；status=unknown 表示抓取/验证码等失败，不能误判为 0。
 CREATE TABLE IF NOT EXISTS pinterest_checks (
   domain        TEXT PRIMARY KEY,
