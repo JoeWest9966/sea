@@ -220,16 +220,22 @@ function setupScheduler(): void {
 
   function renderChips(s: SchedulerStatus): void {
     activeChips.replaceChildren();
-    const add = (text: string, cls: string): void => {
+    const add = (text: string, cls: string, title?: string): void => {
       const chip = document.createElement("span");
       chip.className = `chip ${cls}`;
       chip.textContent = text;
+      if (title) chip.title = title;
       activeChips.append(chip);
     };
-    if (s.tranco?.active) add(`Tranco 无限 · 已入队 ${s.tranco.enqueued}`, "chip--ok");
-    else if (s.tranco?.error) add(`Tranco 错误：${s.tranco.error}`, "chip--err");
+    if (s.tranco?.active) {
+      add(`Tranco 无限 · 已入队 ${s.tranco.enqueued}`, "chip--ok");
+      if (s.tranco.error) add("Tranco 网络波动 · 自动重试中", "chip--warn", s.tranco.error);
+    } else if (s.tranco?.error) {
+      add(`Tranco 错误：${s.tranco.error}`, "chip--err");
+    }
     if (s.pending?.active) {
       add(`待判定无限 · 已入队 ${s.pending.enqueued}${s.pending.waiting ? " · 等待新页面" : ""}`, "chip--ok");
+      if (s.pending.error) add("待判定网络波动 · 自动重试中", "chip--warn", s.pending.error);
     } else if (s.pending?.error) {
       add(`待判定错误：${s.pending.error}`, "chip--err");
     }

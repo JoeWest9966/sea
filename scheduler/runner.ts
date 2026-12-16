@@ -46,6 +46,9 @@ export interface SchedulerOptions {
   releasePending?: (domain: string) => Promise<void>;
   /** 待判为空时的轮询间隔（毫秒） */
   pendingPollMs?: number;
+  /** 临时网络错误重试的初始/最大退避（毫秒） */
+  retryBaseMs?: number;
+  retryMaxMs?: number;
   cwd?: string;
 }
 
@@ -77,18 +80,79 @@ export interface Status {
   jobs: Job[];
 }
 
+function errorMessage(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+interface FetchRetryOptions {
+  timeoutMs: number;
+  retries?: number;
+  baseMs?: number;
+}
+
+/** dbapi 请求统一加超时 + 对连接中断/5xx/429 做指数退避重试。 */
+async function fetchJsonWithRetry(url: string, init: RequestInit, opts: FetchRetryOptions): Promise<unknown> {
+  const retries = opts.retries ?? 3;
+  const baseMs = opts.baseMs ?? 500;
+  let lastErr: Error | null = null;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    let res: Response;
+    try {
+      res = await fetch(url, { ...init, signal: AbortSignal.timeout(opts.timeoutMs) });
+    } catch (err) {
+      lastErr = new Error(errorMessage(err));
+      if (attempt < retries) {
+        await sleep(baseMs * 2 ** attempt + Math.random() * baseMs * 0.25);
+        continue;
+      }
+      break;
+    }
+
+    let data: unknown;
+    try {
+      data = await res.json();
+    } catch (err) {
+      lastErr = new Error(errorMessage(err));
+      if (attempt < retries) {
+        await sleep(baseMs * 2 ** attempt + Math.random() * baseMs * 0.25);
+        continue;
+      }
+      break;
+    }
+
+    if (!res.ok) {
+      const message =
+        data && typeof data === "object" && "error" in data && typeof (data as { error?: unknown }).error === "string"
+          ? (data as { error: string }).error
+          : `dbapi HTTP ${res.status}`;
+      lastErr = new Error(message);
+      if ((res.status >= 500 || res.status === 429) && attempt < retries) {
+        await sleep(baseMs * 2 ** attempt + Math.random() * baseMs * 0.25);
+        continue;
+      }
+      throw lastErr;
+    }
+    return data;
+  }
+  throw lastErr ?? new Error("dbapi 请求失败");
+}
+
 async function remoteSampleTranco(opts: TrancoSampleOptions): Promise<string[]> {
   const remote = loadRemoteDb();
   if (!remote) throw new Error("未配置远程 dbapi（data/remote.json），无法从 Tranco 采样");
-  const res = await fetch(`${remote.url}/api/tranco/sample`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
-    body: JSON.stringify({ exclude_top: opts.excludeTop, count: opts.count, exclude: opts.exclude }),
-    signal: AbortSignal.timeout(30000),
-  });
-  const data = (await res.json().catch(() => ({}))) as { domains?: unknown; error?: string };
-  if (!res.ok) throw new Error(data.error ?? `dbapi HTTP ${res.status}`);
-  if (!Array.isArray(data.domains)) throw new Error("dbapi 返回的 domains 不合法");
+  const data = (await fetchJsonWithRetry(
+    `${remote.url}/api/tranco/sample`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
+      body: JSON.stringify({ exclude_top: opts.excludeTop, count: opts.count, exclude: opts.exclude }),
+    },
+    { timeoutMs: 20000, retries: 3, baseMs: 500 },
+  )) as { domains?: unknown; error?: string };
+  if (!Array.isArray(data.domains)) throw new Error(data.error ?? "dbapi 返回的 domains 不合法");
   return data.domains.map(String);
 }
 
@@ -104,31 +168,35 @@ function parseAuditModel(command: string): { model: string; promptVersion: strin
 async function remoteSamplePending(opts: PendingSampleOptions): Promise<string[]> {
   const remote = loadRemoteDb();
   if (!remote) throw new Error("未配置远程 dbapi（data/remote.json），无法领取待判定域名");
-  const res = await fetch(`${remote.url}/api/audit/pending`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
-    body: JSON.stringify({
-      model: opts.model,
-      prompt_version: opts.promptVersion,
-      count: opts.count,
-    }),
-    signal: AbortSignal.timeout(30000),
-  });
-  const data = (await res.json().catch(() => ({}))) as { domains?: unknown; error?: string };
-  if (!res.ok) throw new Error(data.error ?? `dbapi HTTP ${res.status}`);
-  if (!Array.isArray(data.domains)) throw new Error("dbapi 返回的 domains 不合法");
+  const data = (await fetchJsonWithRetry(
+    `${remote.url}/api/audit/pending`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
+      body: JSON.stringify({
+        model: opts.model,
+        prompt_version: opts.promptVersion,
+        count: opts.count,
+      }),
+    },
+    { timeoutMs: 20000, retries: 3, baseMs: 500 },
+  )) as { domains?: unknown; error?: string };
+  if (!Array.isArray(data.domains)) throw new Error(data.error ?? "dbapi 返回的 domains 不合法");
   return data.domains.map(String);
 }
 
 async function remoteReleasePending(domain: string): Promise<void> {
   const remote = loadRemoteDb();
   if (!remote) return;
-  await fetch(`${remote.url}/api/audit/release`, {
-    method: "POST",
-    headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
-    body: JSON.stringify({ domain }),
-    signal: AbortSignal.timeout(10000),
-  }).catch(() => undefined);
+  await fetchJsonWithRetry(
+    `${remote.url}/api/audit/release`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
+      body: JSON.stringify({ domain }),
+    },
+    { timeoutMs: 5000, retries: 2, baseMs: 300 },
+  ).catch(() => undefined);
 }
 
 interface TrancoState {
@@ -139,6 +207,8 @@ interface TrancoState {
   seen: Set<string>;
   fetching: boolean;
   error: string | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  retryDelayMs: number;
   runId: number;
 }
 
@@ -149,6 +219,8 @@ interface PendingState {
   waiting: boolean;
   fetching: boolean;
   error: string | null;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  retryDelayMs: number;
   runId: number;
 }
 
@@ -164,6 +236,8 @@ export class Scheduler {
   private samplePending: (opts: PendingSampleOptions) => Promise<string[]>;
   private releasePending: (domain: string) => Promise<void>;
   private pendingPollMs: number;
+  private retryBaseMs: number;
+  private retryMaxMs: number;
   private cwd: string;
   private concurrency: number;
   private auditorConcurrency: number;
@@ -179,6 +253,8 @@ export class Scheduler {
     this.samplePending = opts.samplePending ?? remoteSamplePending;
     this.releasePending = opts.releasePending ?? remoteReleasePending;
     this.pendingPollMs = opts.pendingPollMs ?? 2000;
+    this.retryBaseMs = opts.retryBaseMs ?? 1000;
+    this.retryMaxMs = opts.retryMaxMs ?? 30000;
     this.cwd = opts.cwd ?? ROOT;
     this.concurrency = this.readConcurrency("concurrency", 2);
     this.auditorConcurrency = this.readConcurrency("auditor_concurrency", 2);
@@ -284,14 +360,26 @@ export class Scheduler {
       seen: new Set<string>(),
       fetching: false,
       error: null,
+      retryTimer: null,
+      retryDelayMs: this.retryBaseMs,
       runId,
     };
     return this.fillTranco();
   }
 
+  private scheduleTrancoRetry(t: TrancoState): void {
+    if (!t.active || t.retryTimer || this.closed) return;
+    const delay = t.retryDelayMs;
+    t.retryDelayMs = Math.min(Math.max(t.retryDelayMs * 2, this.retryBaseMs), this.retryMaxMs);
+    t.retryTimer = setTimeout(() => {
+      t.retryTimer = null;
+      if (!this.closed && t.active) void this.fillTranco();
+    }, delay);
+  }
+
   private async fillTranco(): Promise<number[]> {
     const t = this.tranco;
-    if (!t?.active || t.fetching) return [];
+    if (!t?.active || t.fetching || t.retryTimer) return [];
     const pending = this.inFlight("blender");
     const target = Math.max(2, this.concurrency * 2);
     if (pending >= target) return [];
@@ -301,6 +389,8 @@ export class Scheduler {
     try {
       const domains = await this.sampleTranco({ excludeTop: t.excludeTop, count: batch, exclude: [...t.seen] });
       if (!t.active) return ids;
+      t.error = null;
+      t.retryDelayMs = this.retryBaseMs;
       for (const d of domains) {
         if (!validDomain(d) || t.seen.has(d)) continue;
         t.seen.add(d);
@@ -311,9 +401,9 @@ export class Scheduler {
         t.enqueued += 1;
       }
     } catch (err) {
-      t.error = err instanceof Error ? err.message : String(err);
-      t.active = false;
-      finishRun(this.db, t.runId, "failed");
+      // 无限来源遇临时网络错误不退出，保持 active 并指数退避重试
+      t.error = errorMessage(err);
+      this.scheduleTrancoRetry(t);
     } finally {
       t.fetching = false;
       if (!this.closed) this.pumpJobs();
@@ -351,6 +441,8 @@ export class Scheduler {
       waiting: false,
       fetching: false,
       error: null,
+      retryTimer: null,
+      retryDelayMs: this.retryBaseMs,
       runId,
     };
     return this.fillPending();
@@ -373,9 +465,22 @@ export class Scheduler {
     }, this.pendingPollMs);
   }
 
+  private schedulePendingRetry(p: PendingState): void {
+    if (!p.active || p.retryTimer || this.closed) return;
+    const delay = p.retryDelayMs;
+    p.retryDelayMs = Math.min(Math.max(p.retryDelayMs * 2, this.retryBaseMs), this.retryMaxMs);
+    p.retryTimer = setTimeout(() => {
+      p.retryTimer = null;
+      if (!this.closed && p.active) {
+        p.waiting = false;
+        void this.fillPending();
+      }
+    }, delay);
+  }
+
   private async fillPending(): Promise<number[]> {
     const p = this.pending;
-    if (!p?.active || p.fetching || p.waiting) return [];
+    if (!p?.active || p.fetching || p.waiting || p.retryTimer) return [];
     const pending = this.inFlight("auditor");
     const target = Math.max(2, this.auditorConcurrency * 2);
     if (pending >= target) return [];
@@ -385,6 +490,8 @@ export class Scheduler {
     try {
       const domains = await this.claimPending(batch);
       if (!p.active) return ids;
+      p.error = null;
+      p.retryDelayMs = this.retryBaseMs;
       for (const d of domains) {
         if (!validDomain(d)) continue;
         const id = insertJob(this.db, "auditor", d, p.runId);
@@ -398,9 +505,9 @@ export class Scheduler {
         this.schedulePendingPoll();
       }
     } catch (err) {
-      p.error = err instanceof Error ? err.message : String(err);
-      p.active = false;
-      finishRun(this.db, p.runId, "failed");
+      // 无限来源遇临时网络错误不退出，保持 active 并指数退避重试
+      p.error = errorMessage(err);
+      this.schedulePendingRetry(p);
     } finally {
       p.fetching = false;
       if (!this.closed) this.pumpJobs();
@@ -458,10 +565,14 @@ export class Scheduler {
       this.pendingTimer = null;
     }
     if (stopBlender && this.tranco) {
+      if (this.tranco.retryTimer) clearTimeout(this.tranco.retryTimer);
+      this.tranco.retryTimer = null;
       this.tranco.active = false;
       finishRun(this.db, this.tranco.runId, "stopped");
     }
     if (stopAuditor && this.pending) {
+      if (this.pending.retryTimer) clearTimeout(this.pending.retryTimer);
+      this.pending.retryTimer = null;
       this.pending.active = false;
       finishRun(this.db, this.pending.runId, "stopped");
     }
@@ -536,8 +647,10 @@ export class Scheduler {
   }
 
   private pump(): void {
-    if (this.tranco?.active) void this.fillTranco();
-    if (this.pending?.active && !this.pending.fetching && !this.pending.waiting) void this.fillPending();
+    if (this.tranco?.active && !this.tranco.retryTimer) void this.fillTranco();
+    if (this.pending?.active && !this.pending.fetching && !this.pending.waiting && !this.pending.retryTimer) {
+      void this.fillPending();
+    }
     this.pumpJobs();
   }
 

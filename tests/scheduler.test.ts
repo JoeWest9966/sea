@@ -159,6 +159,60 @@ test("scheduler：HTTP API 状态 / 入队 / 并发 / 停止 / 命令读写", as
   }
 });
 
+test("scheduler：无限来源遇临时错误保持运行并自动重试", async () => {
+  const { dir, db } = tmp();
+  let trancoAttempts = 0;
+  let pendingAttempts = 0;
+  const s = new Scheduler({
+    dbPath: db,
+    commandFor: async () => "printf ok",
+    cwd: dir,
+    retryBaseMs: 15,
+    retryMaxMs: 40,
+    pendingPollMs: 15,
+    sampleTranco: async () => {
+      trancoAttempts += 1;
+      if (trancoAttempts <= 2) throw new Error("socket closed");
+      if (trancoAttempts === 3) return ["oktranco.com"];
+      return [];
+    },
+    samplePending: async () => {
+      pendingAttempts += 1;
+      if (pendingAttempts <= 2) throw new Error("socket closed");
+      if (pendingAttempts === 3) return ["okpending.com"];
+      return [];
+    },
+    releasePending: async () => {},
+  });
+  try {
+    await s.startTranco({ excludeTop: 100000, limit: null });
+    await s.startPending({ limit: null });
+    let st = s.getStatus();
+    expect(st.tranco?.active).toBe(true);
+    expect(st.pending?.active).toBe(true);
+    expect(st.tranco?.error).toContain("socket closed");
+    expect(st.pending?.error).toContain("socket closed");
+
+    await waitFor(() => {
+      const x = s.getStatus();
+      return (
+        x.jobs.some((j) => j.kind === "blender" && j.domain === "oktranco.com") &&
+        x.jobs.some((j) => j.kind === "auditor" && j.domain === "okpending.com")
+      );
+    });
+    st = s.getStatus();
+    expect(st.tranco?.active).toBe(true);
+    expect(st.pending?.active).toBe(true);
+    expect(st.tranco?.error).toBeNull();
+    expect(st.pending?.error).toBeNull();
+    expect(trancoAttempts).toBeGreaterThanOrEqual(3);
+    expect(pendingAttempts).toBeGreaterThanOrEqual(3);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("scheduler：按任务类型单独停止", async () => {
   const { dir, db } = tmp();
   let trancoCalls = 0;

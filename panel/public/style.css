@@ -451,6 +451,7 @@ code {
 
 .chip--ok { border-color: #9bc7aa; color: #2f7d4f; }
 .chip--err { border-color: #e0aaa6; color: #b3261e; }
+.chip--warn { border-color: #e5c07b; color: #9a6700; }
 .chip--idle { color: var(--fg-3); }
 
 .metrics {
