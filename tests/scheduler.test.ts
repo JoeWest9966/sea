@@ -186,6 +186,26 @@ test("scheduler：Tranco 指定数量 + 无限运行直到停止", async () => {
   }
 });
 
+test("scheduler：任务明细只保留最近 20 条，run 汇总保留计数", async () => {
+  const { dir, db } = tmp();
+  const s = new Scheduler({ dbPath: db, commandFor: async () => "echo {domain}", cwd: dir });
+  try {
+    s.setConcurrency(5);
+    const domains = Array.from({ length: 30 }, (_, i) => `d${i}.com`);
+    s.enqueue("blender", domains);
+    await waitFor(() => s.getStatus().counts.done === 30);
+    const status = s.getStatus();
+    expect(status.run?.done).toBe(30);
+    expect(status.run?.status).toBe("done");
+    expect(status.jobs.length).toBe(20);
+    expect((s.db.query("SELECT COUNT(*) AS n FROM jobs").get() as { n: number }).n).toBe(20);
+    expect((s.db.query("SELECT COUNT(*) AS n FROM runs").get() as { n: number }).n).toBe(1);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("scheduler：命令配置文件可读写", async () => {
   const original = await loadCommand("blender");
   try {

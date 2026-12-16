@@ -62,7 +62,8 @@ bun run blender/cli.ts stats
 - 能力：设置全局并发数、按类型（`blender` / `auditor`）提交域名列表、启动/停止、查看任务状态（queued/running/done/failed）、在线编辑启动命令。
 - Tranco 随机来源：blender 可选「Tranco 随机（排除前 N + 库里已有）」，运行前指定数量，或留空/0 表示无限持续到停止；Tranco CSV 放在 999 的 `/opt/sea/data/tranco_Q2ZV4.csv`，由 dbapi `/api/tranco/sample` 采样。
 - 命令模板在 `scheduler/blender.json` 和 `scheduler/auditor.json`，命令里的 `{domain}` 会替换为域名后用 `bash -lc` 执行。
-- 状态存在 `data/scheduler.db`，与 `sea.db` 分开。
+- 状态存在 `data/scheduler.db`，与 `sea.db` 分开；每次运行只在 `runs` 表留一条汇总，任务明细只保留最近 20 条并自动清理。
+- 页面只显示当前运行的汇总（并发、运行/排队/完成/失败计数）、当前运行中的任务和最近 5 条失败，不铺开历史列表。
 
 ## 测试
 

@@ -65,15 +65,13 @@
     </section>
 
     <section class="card">
-      <h2>任务队列</h2>
-      <table class="jobs">
-        <thead>
-          <tr><th>#</th><th>类型</th><th>域名</th><th>状态</th><th>耗时</th><th>错误</th></tr>
-        </thead>
-        <tbody id="jobs-body">
-          <tr><td colspan="6" class="muted">—</td></tr>
-        </tbody>
-      </table>
+      <h2>当前运行</h2>
+      <div id="running-list" class="job-list muted">—</div>
+    </section>
+
+    <section class="card">
+      <h2>最近失败</h2>
+      <div id="failed-list" class="job-list muted">—</div>
     </section>
 
     <section class="card">

@@ -123,7 +123,8 @@ function setupScheduler(): void {
   const domains = $<HTMLTextAreaElement>("domains");
   const msg = $<HTMLParagraphElement>("msg");
   const statusLine = $<HTMLSpanElement>("status-line");
-  const jobsBody = $<HTMLTableSectionElement>("jobs-body");
+  const runningList = $<HTMLDivElement>("running-list");
+  const failedList = $<HTMLDivElement>("failed-list");
   const cmdBlender = $<HTMLTextAreaElement>("cmd-blender");
   const cmdAuditor = $<HTMLTextAreaElement>("cmd-auditor");
 
@@ -154,37 +155,36 @@ function setupScheduler(): void {
   source.addEventListener("change", syncSource);
   syncSource();
 
-  function renderJobs(jobs: Job[]): void {
-    jobsBody.replaceChildren();
-    if (jobs.length === 0) {
-      const tr = document.createElement("tr");
-      const td = document.createElement("td");
-      td.colSpan = 6;
-      td.className = "muted";
-      td.textContent = "—";
-      tr.append(td);
-      jobsBody.append(tr);
-      return;
+  function renderJobLine(job: Job, withError: boolean): HTMLDivElement {
+    const row = document.createElement("div");
+    row.className = "job-line";
+    const parts: [string, string][] = [
+      [job.kind, "mono muted"],
+      [job.domain, ""],
+      [fmtDuration(job), "mono muted"],
+    ];
+    if (withError && job.error) parts.push([job.error, "error"]);
+    for (const [text, cls] of parts) {
+      const span = document.createElement("span");
+      if (cls) span.className = cls;
+      span.textContent = text;
+      if (cls === "error") span.title = text;
+      row.append(span);
     }
-    for (const job of jobs) {
-      const tr = document.createElement("tr");
-      const cells: [string, string][] = [
-        [String(job.id), "mono"],
-        [job.kind, "mono"],
-        [job.domain, ""],
-        [job.status, `status status--${job.status}`],
-        [fmtDuration(job), "mono"],
-        [job.error ?? "", "error"],
-      ];
-      for (const [text, cls] of cells) {
-        const td = document.createElement("td");
-        if (cls) td.className = cls;
-        td.textContent = text;
-        if (cls === "error" && text) td.title = text;
-        tr.append(td);
-      }
-      jobsBody.append(tr);
-    }
+    return row;
+  }
+
+  function renderLists(jobs: Job[]): void {
+    const running = jobs.filter((j) => j.status === "running");
+    const failed = jobs.filter((j) => j.status === "failed").slice(0, 5);
+
+    runningList.replaceChildren();
+    if (running.length === 0) runningList.textContent = "—";
+    else for (const job of running) runningList.append(renderJobLine(job, false));
+
+    failedList.replaceChildren();
+    if (failed.length === 0) failedList.textContent = "—";
+    else for (const job of failed) failedList.append(renderJobLine(job, true));
   }
 
   async function refresh(): Promise<void> {
@@ -200,7 +200,7 @@ function setupScheduler(): void {
       if (!concurrencyTouched && document.activeElement !== concurrency) {
         concurrency.value = String(s.concurrency);
       }
-      renderJobs(s.jobs);
+      renderLists(s.jobs);
     } catch (err) {
       statusLine.textContent = err instanceof Error ? err.message : "连接失败";
     }

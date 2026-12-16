@@ -1,15 +1,22 @@
 import type { Database } from "bun:sqlite";
 import {
   countByStatus,
+  createRun,
+  currentRun,
+  deleteQueuedJobs,
+  finishRun,
   getJob,
+  getRun,
   getSetting,
   insertJob,
   listJobs,
   markFinished,
   markRunning,
   openSchedulerDb,
+  pruneJobs,
   setSetting,
   type Job,
+  type Run,
   type StatusCounts,
 } from "./db.ts";
 import { isKind, loadCommand, ROOT, validDomain, type Kind } from "./config.ts";
@@ -43,6 +50,7 @@ export interface Status {
   counts: StatusCounts;
   running: number;
   active: boolean;
+  run: Run | null;
   tranco: TrancoStatus | null;
   jobs: Job[];
 }
@@ -70,6 +78,7 @@ interface TrancoState {
   seen: Set<string>;
   fetching: boolean;
   error: string | null;
+  runId: number;
 }
 
 export class Scheduler {
@@ -82,6 +91,7 @@ export class Scheduler {
   private cwd: string;
   private concurrency: number;
   private tranco: TrancoState | null = null;
+  private closed = false;
 
   constructor(opts: SchedulerOptions) {
     this.db = openSchedulerDb(opts.dbPath);
@@ -94,6 +104,8 @@ export class Scheduler {
     this.db
       .query("UPDATE jobs SET status = 'failed', error = '服务重启中断', finished_at = ? WHERE status IN ('queued', 'running')")
       .run(new Date().toISOString());
+    this.db.query("UPDATE runs SET status = 'failed', finished_at = ? WHERE status = 'running'").run(new Date().toISOString());
+    pruneJobs(this.db);
   }
 
   private readConcurrency(): number {
@@ -109,15 +121,16 @@ export class Scheduler {
     return this.concurrency;
   }
 
-  enqueue(kind: Kind, domains: string[]): number[] {
+  enqueue(kind: Kind, domains: string[], runId?: number): number[] {
     if (!isKind(kind)) throw new Error(`未知任务类型: ${String(kind)}`);
     const clean = domains.map((d) => d.trim()).filter(Boolean);
     if (clean.length === 0) throw new Error("没有域名");
     for (const d of clean) {
       if (!validDomain(d)) throw new Error(`非法域名: ${d}`);
     }
+    const rid = runId ?? createRun(this.db, { kind, source: "list", total: clean.length });
     const ids = clean.map((d) => {
-      const id = insertJob(this.db, kind, d);
+      const id = insertJob(this.db, kind, d, rid);
       this.queue.push(id);
       return id;
     });
@@ -135,10 +148,29 @@ export class Scheduler {
 
     if (limit !== null) {
       if (limit > 10000) throw new Error("单次数量最多 10000");
-      const domains = await this.sampleTranco({ excludeTop, count: limit, exclude: [] });
-      return this.enqueue("blender", domains);
+      const runId = createRun(this.db, {
+        kind: "blender",
+        source: "tranco",
+        total: limit,
+        excludeTop,
+        limit,
+      });
+      try {
+        const domains = await this.sampleTranco({ excludeTop, count: limit, exclude: [] });
+        return this.enqueue("blender", domains, runId);
+      } catch (err) {
+        finishRun(this.db, runId, "failed");
+        throw err;
+      }
     }
 
+    const runId = createRun(this.db, {
+      kind: "blender",
+      source: "tranco",
+      total: null,
+      excludeTop,
+      limit: null,
+    });
     this.tranco = {
       active: true,
       excludeTop,
@@ -147,9 +179,9 @@ export class Scheduler {
       seen: new Set<string>(),
       fetching: false,
       error: null,
+      runId,
     };
-    const ids = await this.fillTranco();
-    return ids;
+    return this.fillTranco();
   }
 
   private async fillTranco(): Promise<number[]> {
@@ -167,7 +199,7 @@ export class Scheduler {
       for (const d of domains) {
         if (!validDomain(d) || t.seen.has(d)) continue;
         t.seen.add(d);
-        const id = insertJob(this.db, "blender", d);
+        const id = insertJob(this.db, "blender", d, t.runId);
         this.queue.push(id);
         ids.push(id);
         t.enqueued += 1;
@@ -175,15 +207,17 @@ export class Scheduler {
     } catch (err) {
       t.error = err instanceof Error ? err.message : String(err);
       t.active = false;
+      finishRun(this.db, t.runId, "failed");
     } finally {
       t.fetching = false;
-      this.pump();
+      if (!this.closed) this.pump();
     }
     return ids;
   }
 
   getStatus(): Status {
     const counts = countByStatus(this.db);
+    const run = currentRun(this.db);
     const tranco = this.tranco
       ? {
           active: this.tranco.active,
@@ -198,16 +232,18 @@ export class Scheduler {
       counts,
       running: this.running.size,
       active: this.running.size > 0 || this.queue.length > 0,
+      run,
       tranco,
       jobs: listJobs(this.db),
     };
   }
 
   stop(): void {
-    if (this.tranco) this.tranco.active = false;
-    for (const id of this.queue) {
-      this.db.query("DELETE FROM jobs WHERE id = ? AND status = 'queued'").run(id);
+    if (this.tranco) {
+      this.tranco.active = false;
+      finishRun(this.db, this.tranco.runId, "stopped");
     }
+    deleteQueuedJobs(this.db);
     this.queue = [];
     for (const [id, proc] of this.running) {
       this.cancelled.add(id);
@@ -215,11 +251,27 @@ export class Scheduler {
       markFinished(this.db, id, "failed", null, "已停止", null);
     }
     this.running.clear();
+    const run = currentRun(this.db);
+    if (run && run.status === "running" && !this.tranco?.active) {
+      finishRun(this.db, run.id, "stopped");
+    }
+    pruneJobs(this.db);
   }
 
   close(): void {
     this.stop();
+    this.closed = true;
     this.db.close();
+  }
+
+  private maybeFinishRun(): void {
+    if (this.tranco?.active) return;
+    const run = currentRun(this.db);
+    if (!run || run.status !== "running") return;
+    if (run.queued === 0 && run.running === 0) {
+      const latest = getRun(this.db, run.id);
+      if (latest && latest.queued === 0 && latest.running === 0) finishRun(this.db, run.id, "done");
+    }
   }
 
   private pump(): void {
@@ -248,7 +300,9 @@ export class Scheduler {
       });
     } catch (err) {
       this.running.delete(job.id);
+      if (this.closed) return;
       markFinished(this.db, job.id, "failed", null, err instanceof Error ? err.message : String(err), null);
+      this.maybeFinishRun();
       this.pump();
       return;
     }
@@ -275,7 +329,10 @@ export class Scheduler {
       }
     } finally {
       this.running.delete(job.id);
-      this.pump();
+      if (!this.closed) {
+        this.maybeFinishRun();
+        this.pump();
+      }
     }
   }
 }
