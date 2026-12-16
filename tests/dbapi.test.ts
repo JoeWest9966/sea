@@ -28,7 +28,7 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
   const { dir, file } = tempDb();
   const csv = join(dir, "tranco.csv");
   writeFileSync(csv, "1,a.com\n2,b.com\n3,c.com\n4,d.com\n5,e.com\n");
-  const server = startDbApiServer({ dbPath: file, token: "secret", port: 0, hostname: "127.0.0.1", trancoCsv: csv, leaseTtlMs: 80 });
+  const server = startDbApiServer({ dbPath: file, token: "secret", port: 0, hostname: "127.0.0.1", trancoCsv: csv, leaseTtlMs: 500 });
   try {
     const base = `http://127.0.0.1:${server.port}`;
     const post = (path: string, body: unknown, token = "secret") =>
@@ -149,7 +149,7 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
     expect(claim3.domains).toEqual(["a.com"]);
 
     // 等租约过期后可重新领取
-    await Bun.sleep(120);
+    await Bun.sleep(650);
     const claim4 = (await (
       await post("/api/audit/pending", { model: leaseModel, prompt_version: "v1", count: 5 })
     ).json()) as { domains: string[] };
