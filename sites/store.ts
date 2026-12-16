@@ -23,17 +23,24 @@ export interface SitesOverview {
   rules: SiteRuleSummary[];
 }
 
+export interface SiteDateCount {
+  date: string;
+  count: number;
+}
+
 export interface SiteListResult {
   rule: { id: string; name: string; description: string };
   total: number;
   matched: number;
+  date: string | null;
+  dates: SiteDateCount[];
   offset: number;
   limit: number;
   items: SiteItem[];
 }
 
 export interface SiteListOptions {
-  query?: string;
+  date?: string;
   limit?: number;
   offset?: number;
 }
@@ -95,16 +102,31 @@ export function getSiteRule(db: Database, ruleId: string, opts: SiteListOptions 
   const offsetRaw = Number(opts.offset ?? 0);
   const limit = Number.isInteger(limitRaw) && limitRaw > 0 ? Math.min(limitRaw, 200) : 60;
   const offset = Number.isInteger(offsetRaw) && offsetRaw > 0 ? offsetRaw : 0;
-  const q = String(opts.query ?? "").trim().toLowerCase();
   const base = `FROM (${rule.sql}) AS t`;
   const total = safeCount(db, `SELECT COUNT(*) AS n ${base}`);
 
+  let dates: SiteDateCount[] = [];
+  try {
+    const dateRows = db
+      .query(
+        `SELECT substr(t.judged_at, 1, 10) AS date, COUNT(*) AS n
+         ${base}
+         WHERE t.judged_at IS NOT NULL AND t.judged_at <> ''
+         GROUP BY date
+         ORDER BY date DESC`,
+      )
+      .all() as { date: string; n: number }[];
+    dates = dateRows.map((r) => ({ date: r.date, count: Number(r.n ?? 0) }));
+  } catch {
+    dates = [];
+  }
+
+  const date = String(opts.date ?? "").trim();
   let where = "";
   const params: string[] = [];
-  if (q) {
-    const fields = ["url", "title", "tool_kind", "reason", "model"];
-    where = `WHERE ${fields.map((f) => `instr(lower(coalesce(t.${f}, '')), ?) > 0`).join(" OR ")}`;
-    for (let i = 0; i < fields.length; i += 1) params.push(q);
+  if (date) {
+    where = "WHERE substr(coalesce(t.judged_at, ''), 1, 10) = ?";
+    params.push(date);
   }
 
   const matched = safeCountWithParams(db, `SELECT COUNT(*) AS n ${base} ${where}`, params);
@@ -119,8 +141,9 @@ export function getSiteRule(db: Database, ruleId: string, opts: SiteListOptions 
   }
 
   const meta = { id: rule.id, name: rule.name, description: rule.description };
-  if (!rows.length && total === 0) return { rule: meta, total: 0, matched: 0, offset, limit, items: [] };
-  return { rule: meta, total, matched, offset, limit, items: rows.map(toItem) };
+  const activeDate = date || null;
+  if (!rows.length && total === 0) return { rule: meta, total: 0, matched: 0, date: activeDate, dates, offset, limit, items: [] };
+  return { rule: meta, total, matched, date: activeDate, dates, offset, limit, items: rows.map(toItem) };
 }
 
 function safeCountWithParams(db: Database, sql: string, params: unknown[]): number {

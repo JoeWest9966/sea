@@ -230,12 +230,29 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
     expect(sites.rules[0]?.id).toBe("tools");
     expect(sites.rules[0]?.count).toBe(1);
     const sitesTool = (await (
-      await fetch(`${base}/api/sites/tools?q=calculator`, { headers: { authorization: "Bearer secret" } })
-    ).json()) as { total: number; matched: number; items: { url: string; domain: string; tool_kind: string }[] };
+      await fetch(`${base}/api/sites/tools`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as {
+      total: number;
+      matched: number;
+      dates: { date: string; count: number }[];
+      items: { url: string; domain: string; tool_kind: string; judged_at: string }[];
+    };
     expect(sitesTool.total).toBe(1);
     expect(sitesTool.matched).toBe(1);
     expect(sitesTool.items[0]?.url).toBe("https://a.com");
     expect(sitesTool.items[0]?.tool_kind).toBe("calculator");
+    const day = sitesTool.items[0]?.judged_at.slice(0, 10) ?? "";
+    expect(sitesTool.dates[0]?.date).toBe(day);
+    const sitesDay = (await (
+      await fetch(`${base}/api/sites/tools?date=${day}`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { matched: number; items: { url: string }[] };
+    expect(sitesDay.matched).toBe(1);
+    const sitesNone = (await (
+      await fetch(`${base}/api/sites/tools?date=1999-01-01`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { matched: number; dates: unknown[] };
+    expect(sitesNone.matched).toBe(0);
+    expect(sitesNone.dates.length).toBe(1);
+    expect((await fetch(`${base}/api/sites/tools?date=bad`, { headers: { authorization: "Bearer secret" } })).status).toBe(422);
     expect((await fetch(`${base}/api/sites/nope`, { headers: { authorization: "Bearer secret" } })).status).toBe(404);
 
     // pinscan 站点侧预筛：工具站队列 / 保存结果 / 汇总

@@ -23,30 +23,25 @@
     <div class="sites-head">
       <div>
         <h1>站点</h1>
-        <p class="muted">按数据库规则查看站点链接；每条规则对应左侧一组站点，新规则会自动出现在这里。</p>
+        <p class="muted">按数据库规则查看站点链接。</p>
       </div>
     </div>
 
+    <div class="card sites-rules-card">
+      <nav id="sites-rules" class="sites-rules" aria-label="站点规则"></nav>
+    </div>
+
     <div class="sites-layout">
-      <aside class="card sites-nav">
-        <h2>规则</h2>
-        <nav id="sites-rules" class="sites-rules" aria-label="站点规则"></nav>
+      <aside class="card sites-dates-card">
+        <h2>日期</h2>
+        <nav id="site-dates" class="site-dates" aria-label="日期筛选"></nav>
       </aside>
 
       <section class="sites-content">
-        <div class="card sites-toolbar">
-          <div class="sites-title-row">
-            <h2 id="site-rule-name">…</h2>
-            <span id="site-rule-count" class="tag">—</span>
-            <span id="site-search-count" class="muted"></span>
-          </div>
-          <p id="site-rule-desc" class="muted sites-toolbar__desc"></p>
-          <div class="sites-search">
-            <input id="site-search" type="search" placeholder="搜索域名 / 标题 / 类型 / 理由…" autocomplete="off">
-            <button id="site-refresh" class="btn" type="button">刷新</button>
-          </div>
+        <div class="sites-summary">
+          <span id="site-summary" class="muted"></span>
+          <button id="site-refresh" class="btn btn--sm" type="button">刷新</button>
         </div>
-
         <div id="site-list" class="site-grid">加载中…</div>
         <div class="site-more">
           <button id="site-more-btn" class="btn" type="button" hidden>加载更多</button>

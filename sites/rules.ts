@@ -37,6 +37,22 @@ export const SITE_RULES: SiteRule[] = [
       WHERE r.rn = 1
     `,
   },
+  {
+    id: "pinterest",
+    name: "有 Pinterest",
+    description: "pinscan 扫到站内有 Pinterest 痕迹的站点，按扫描时间倒序。",
+    sql: `
+      SELECT s.url AS url,
+             NULL AS title,
+             'pinterest' AS tool_kind,
+             NULL AS confidence,
+             s.reason AS reason,
+             s.checked_at AS judged_at,
+             NULL AS model
+      FROM pin_scans s
+      WHERE s.status = 'ok' AND s.has_pinterest = 1
+    `,
+  },
   // 示例（以后按这个模板加）：
   // {
   //   id: "high-confidence-tools",

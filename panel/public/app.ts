@@ -744,18 +744,19 @@ interface SitesOverview {
 interface SiteItem {
   url: string;
   domain: string;
-  title: string | null;
-  tool_kind: string | null;
-  confidence: number | null;
-  reason: string | null;
-  judged_at: string | null;
-  model: string | null;
+}
+
+interface SiteDateCount {
+  date: string;
+  count: number;
 }
 
 interface SiteListResult {
   rule: { id: string; name: string; description: string };
   total: number;
   matched: number;
+  date: string | null;
+  dates: SiteDateCount[];
   offset: number;
   limit: number;
   items: SiteItem[];
@@ -763,67 +764,87 @@ interface SiteListResult {
 
 function setupSites(): void {
   const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
-  const nav = $<HTMLElement>("sites-rules");
+  const ruleNav = $<HTMLElement>("sites-rules");
+  const dateNav = $<HTMLElement>("site-dates");
   const list = $<HTMLDivElement>("site-list");
-  const ruleName = $<HTMLHeadingElement>("site-rule-name");
-  const ruleDesc = $<HTMLParagraphElement>("site-rule-desc");
-  const ruleCount = $<HTMLSpanElement>("site-rule-count");
-  const search = $<HTMLInputElement>("site-search");
-  const searchCount = $<HTMLSpanElement>("site-search-count");
+  const summary = $<HTMLSpanElement>("site-summary");
   const refreshBtn = $<HTMLButtonElement>("site-refresh");
   const moreBtn = $<HTMLButtonElement>("site-more-btn");
   const end = $<HTMLSpanElement>("site-end");
 
-  const PAGE_SIZE = 60;
+  const PAGE_SIZE = 120;
   let rules: SiteRuleSummary[] = [];
   let activeRule = "";
-  let query = "";
+  let activeDate = "";
+  let dates: SiteDateCount[] = [];
+  let total = 0;
   let offset = 0;
   let loading = false;
   let reqSeq = 0;
-  let searchTimer = 0;
 
-  function renderNav(): void {
-    nav.replaceChildren();
+  function renderRules(): void {
+    ruleNav.replaceChildren();
     if (rules.length === 0) {
       const empty = document.createElement("span");
       empty.className = "muted";
       empty.textContent = "暂无规则";
-      nav.append(empty);
+      ruleNav.append(empty);
       return;
     }
     for (const r of rules) {
       const btn = document.createElement("button");
       btn.type = "button";
-      btn.className = `rule-item${r.id === activeRule ? " is-active" : ""}`;
+      btn.className = `rule-tab${r.id === activeRule ? " is-active" : ""}`;
       btn.dataset.ruleId = r.id;
+      if (r.description) btn.title = r.description;
 
-      const head = document.createElement("span");
-      head.className = "rule-item__head";
       const name = document.createElement("span");
-      name.className = "rule-item__name";
       name.textContent = r.name;
       const count = document.createElement("span");
-      count.className = "rule-item__count";
+      count.className = "rule-tab__count";
       count.textContent = String(r.count);
-      head.append(name, count);
-
-      const desc = document.createElement("span");
-      desc.className = "rule-item__desc";
-      desc.textContent = r.description;
-      btn.append(head, desc);
+      btn.append(name, count);
 
       btn.addEventListener("click", () => {
         if (activeRule === r.id) return;
         activeRule = r.id;
-        query = "";
-        search.value = "";
+        activeDate = "";
         offset = 0;
-        renderNav();
+        dates = [];
+        total = 0;
+        renderRules();
         void loadList(true);
       });
-      nav.append(btn);
+      ruleNav.append(btn);
     }
+  }
+
+  function renderDates(): void {
+    dateNav.replaceChildren();
+    const add = (value: string, label: string, count: number): void => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = `date-item${activeDate === value ? " is-active" : ""}`;
+      btn.dataset.date = value;
+
+      const text = document.createElement("span");
+      text.textContent = label;
+      const n = document.createElement("span");
+      n.className = "date-item__count";
+      n.textContent = String(count);
+      btn.append(text, n);
+
+      btn.addEventListener("click", () => {
+        if (activeDate === value) return;
+        activeDate = value;
+        offset = 0;
+        renderDates();
+        void loadList(true);
+      });
+      dateNav.append(btn);
+    };
+    add("", "全部", total);
+    for (const d of dates) add(d.date, d.date, d.count);
   }
 
   function renderCard(item: SiteItem): HTMLAnchorElement {
@@ -832,55 +853,8 @@ function setupSites(): void {
     card.href = item.url;
     card.target = "_blank";
     card.rel = "noreferrer";
-
-    const top = document.createElement("div");
-    top.className = "site-card__top";
-    const domain = document.createElement("span");
-    domain.className = "site-card__domain";
-    domain.textContent = item.domain || item.url;
-    const ext = document.createElement("span");
-    ext.className = "site-card__ext";
-    ext.textContent = "↗";
-    ext.setAttribute("aria-hidden", "true");
-    top.append(domain, ext);
-
-    if (item.tool_kind) {
-      const kind = document.createElement("span");
-      kind.className = "tag site-card__kind";
-      kind.textContent = item.tool_kind;
-      top.append(kind);
-    }
-    card.append(top);
-
-    const titleText = item.title?.trim() || item.url.replace(/^https?:\/\//, "");
-    const title = document.createElement("div");
-    title.className = "site-card__title";
-    title.textContent = titleText;
-    card.append(title);
-
-    if (item.reason) {
-      const reason = document.createElement("p");
-      reason.className = "site-card__reason";
-      reason.textContent = item.reason;
-      reason.title = item.reason;
-      card.append(reason);
-    }
-
-    const meta = document.createElement("div");
-    meta.className = "site-card__meta";
-    if (typeof item.confidence === "number") {
-      const conf = document.createElement("span");
-      conf.textContent = `置信 ${item.confidence.toFixed(2)}`;
-      meta.append(conf);
-    }
-    if (item.judged_at) {
-      const date = document.createElement("span");
-      date.textContent = item.judged_at.slice(0, 10);
-      date.title = item.judged_at;
-      meta.append(date);
-    }
-    if (item.model) meta.title = item.model;
-    if (meta.childElementCount > 0) card.append(meta);
+    card.title = item.url;
+    card.textContent = item.domain || item.url;
     return card;
   }
 
@@ -900,9 +874,9 @@ function setupSites(): void {
     }
 
     const params = new URLSearchParams();
-    if (query) params.set("q", query);
     params.set("limit", String(PAGE_SIZE));
     params.set("offset", String(offset));
+    if (activeDate) params.set("date", activeDate);
 
     try {
       const res = await fetch(`/api/sites/${encodeURIComponent(activeRule)}?${params.toString()}`);
@@ -910,21 +884,25 @@ function setupSites(): void {
       if (!res.ok) throw new Error(data.error ?? `HTTP ${res.status}`);
       if (seq !== reqSeq) return;
 
-      const summary = rules.find((r) => r.id === activeRule);
-      if (summary && summary.count !== data.total) {
-        summary.count = data.total;
-        renderNav();
+      dates = data.dates ?? [];
+      total = data.total;
+      if (activeDate && !dates.some((d) => d.date === activeDate) && data.matched === 0) {
+        activeDate = "";
       }
-      ruleName.textContent = data.rule.name;
-      ruleDesc.textContent = data.rule.description;
-      ruleCount.textContent = `${data.total} 个`;
-      searchCount.textContent = query ? `匹配 ${data.matched} 个` : "";
+      const summaryRule = rules.find((r) => r.id === activeRule);
+      if (summaryRule && summaryRule.count !== data.total) {
+        summaryRule.count = data.total;
+        renderRules();
+      }
+      renderDates();
+
+      summary.textContent = `${data.rule.name} · ${activeDate || "全部日期"} · 共 ${data.matched} 个站点`;
 
       if (reset) list.replaceChildren();
       if (offset === 0 && data.items.length === 0) {
         const empty = document.createElement("div");
         empty.className = "site-empty";
-        empty.textContent = query ? `没有匹配「${query}」的站点` : "暂无站点";
+        empty.textContent = activeDate ? "这个日期没有站点" : "暂无站点";
         list.append(empty);
       } else {
         for (const item of data.items) list.append(renderCard(item));
@@ -958,35 +936,27 @@ function setupSites(): void {
       rules = data.rules;
       if (!rules.some((r) => r.id === activeRule)) {
         activeRule = rules[0]?.id ?? "";
-        query = "";
-        search.value = "";
+        activeDate = "";
       }
-      renderNav();
+      renderRules();
       if (!activeRule) {
         list.className = "site-grid site-grid--empty";
         list.textContent = "暂无可展示的站点规则";
+        summary.textContent = "";
+        dateNav.replaceChildren();
         return;
       }
       await loadList(true);
     } catch (err) {
       list.className = "site-grid site-grid--empty";
       list.textContent = err instanceof Error ? err.message : "加载失败";
-      nav.replaceChildren();
+      ruleNav.replaceChildren();
       const empty = document.createElement("span");
       empty.className = "muted";
       empty.textContent = "加载失败";
-      nav.append(empty);
+      ruleNav.append(empty);
     }
   }
-
-  search.addEventListener("input", () => {
-    clearTimeout(searchTimer);
-    searchTimer = window.setTimeout(() => {
-      query = search.value.trim();
-      offset = 0;
-      void loadList(true);
-    }, 220);
-  });
 
   refreshBtn.addEventListener("click", () => void loadOverview());
   moreBtn.addEventListener("click", () => void loadList(false));

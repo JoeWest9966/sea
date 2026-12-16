@@ -234,6 +234,12 @@ function json(data: unknown, status = 200): Response {
   return Response.json(data, { status });
 }
 
+function isValidDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const d = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === date;
+}
+
 function resolveToken(explicit: string | undefined, dbFile: string): string {
   if (explicit !== undefined) return explicit.trim();
   const env = process.env.SEA_DBAPI_TOKEN?.trim();
@@ -321,13 +327,13 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
           if (!Number.isInteger(offset) || offset < 0) {
             return json({ error: "offset 必须是非负整数" }, 422);
           }
+          const date = (url.searchParams.get("date") ?? "").trim();
+          if (date && !isValidDate(date)) {
+            return json({ error: "date 格式应为 YYYY-MM-DD" }, 422);
+          }
           const db = openDb(dbFile);
           try {
-            const result = getSiteRule(db, ruleId, {
-              query: url.searchParams.get("q") ?? "",
-              limit,
-              offset,
-            });
+            const result = getSiteRule(db, ruleId, { date, limit, offset });
             if (!result) return json({ error: "规则不存在" }, 404);
             return json(result);
           } finally {

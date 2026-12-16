@@ -44,6 +44,12 @@ function html(body: string): Response {
   return new Response(body, { headers: { "content-type": "text/html; charset=utf-8" } });
 }
 
+function isValidDate(date: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return false;
+  const d = new Date(`${date}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === date;
+}
+
 export function startPanel(opts: PanelOptions = {}) {
   const dbFile = opts.dbFile ?? dbPath(loadConfig());
   const hostname = opts.hostname ?? "0.0.0.0";
@@ -145,11 +151,11 @@ export function startPanel(opts: PanelOptions = {}) {
           if (!Number.isInteger(offset) || offset < 0) {
             return Response.json({ error: "offset 必须是非负整数" }, { status: 422 });
           }
-          const result = readSiteList(dbFile, ruleId, {
-            query: url.searchParams.get("q") ?? "",
-            limit,
-            offset,
-          });
+          const date = (url.searchParams.get("date") ?? "").trim();
+          if (date && !isValidDate(date)) {
+            return Response.json({ error: "date 格式应为 YYYY-MM-DD" }, { status: 422 });
+          }
+          const result = readSiteList(dbFile, ruleId, { date, limit, offset });
           if (!result) return Response.json({ error: "规则不存在" }, { status: 404 });
           return Response.json(result);
         }

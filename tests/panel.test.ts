@@ -180,7 +180,7 @@ test("panel：pinscan 页面 + 汇总", async () => {
   }
 });
 
-test("panel：sites 页面 + 规则列表 + 搜索", async () => {
+test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
   const { file, dir } = tempDb(0, 0);
   const db = new Database(file);
   db.exec(`DROP TABLE audits;`);
@@ -190,6 +190,10 @@ test("panel：sites 页面 + 规则列表 + 搜索", async () => {
     id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, fingerprint TEXT, html_hash TEXT,
     prompt_version TEXT NOT NULL, model TEXT NOT NULL, verdict TEXT NOT NULL,
     confidence REAL, reason TEXT, tool_kind TEXT, judged_at TEXT NOT NULL
+  );`);
+  db.exec(`CREATE TABLE pin_scans (
+    domain TEXT PRIMARY KEY, url TEXT NOT NULL, has_pinterest INTEGER, status TEXT NOT NULL,
+    reason TEXT, checked_at TEXT NOT NULL
   );`);
   db.query(
     `INSERT INTO pages (url, title, domain) VALUES (?, ?, ?)`,
@@ -204,12 +208,20 @@ test("panel：sites 页面 + 规则列表 + 搜索", async () => {
   ).run("https://www.bakery-calc.com");
   db.query(
     `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
-     VALUES (?, 'v1', 'm1', '1', 0.7, 'JSON 格式化工具', 'formatter', '2026-12-16T09:00:00.000Z')`,
+     VALUES (?, 'v1', 'm1', '1', 0.7, 'JSON 格式化工具', 'formatter', '2026-12-15T09:00:00.000Z')`,
   ).run("https://json-tool.io");
   db.query(
     `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
      VALUES (?, 'v1', 'm1', '0', 0.9, '不是工具', 'blog', '2026-12-16T12:00:00.000Z')`,
   ).run("https://blog.example.com");
+  db.query(
+    `INSERT INTO pin_scans (domain, url, has_pinterest, status, reason, checked_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run("marymaxim.com", "https://marymaxim.com", 1, "ok", "发现 Pinterest 线索", "2026-12-14T00:00:00.000Z");
+  db.query(
+    `INSERT INTO pin_scans (domain, url, has_pinterest, status, reason, checked_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+  ).run("clean.com", "https://clean.com", 0, "ok", "无 Pinterest", "2026-12-14T00:00:00.000Z");
   db.close();
 
   const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", remote: null });
@@ -217,32 +229,50 @@ test("panel：sites 页面 + 规则列表 + 搜索", async () => {
     const base = `http://${server.hostname}:${server.port}`;
     const page = await fetch(`${base}/sites`);
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain('data-page="sites"');
+    const html = await page.text();
+    expect(html).toContain('data-page="sites"');
+    expect(html).toContain('id="site-dates"');
+    expect(html).not.toContain('id="site-search"');
 
     const overview = (await (await fetch(`${base}/api/sites`)).json()) as {
       rules: { id: string; name: string; count: number }[];
     };
-    expect(overview.rules[0]?.id).toBe("tools");
-    expect(overview.rules[0]?.count).toBe(2);
+    expect(overview.rules.map((r) => [r.id, r.count])).toEqual([
+      ["tools", 2],
+      ["pinterest", 1],
+    ]);
 
     const all = (await (await fetch(`${base}/api/sites/tools`)).json()) as {
       total: number;
       matched: number;
-      items: { url: string; domain: string; tool_kind: string | null; confidence: number | null; reason: string | null }[];
+      dates: { date: string; count: number }[];
+      items: { url: string; domain: string; reason: string | null }[];
     };
     expect(all.total).toBe(2);
+    expect(all.matched).toBe(2);
+    expect(all.dates).toEqual([
+      { date: "2026-12-16", count: 1 },
+      { date: "2026-12-15", count: 1 },
+    ]);
     expect(all.items[0]?.domain).toBe("bakery-calc.com");
     expect(all.items[0]?.reason).toBe("重复判定应去重");
     expect(all.items[1]?.url).toBe("https://json-tool.io");
 
-    const searched = (await (await fetch(`${base}/api/sites/tools?q=json`)).json()) as {
-      total: number;
+    const filtered = (await (await fetch(`${base}/api/sites/tools?date=2026-12-15`)).json()) as {
       matched: number;
+      dates: unknown[];
       items: { domain: string }[];
     };
-    expect(searched.total).toBe(2);
-    expect(searched.matched).toBe(1);
-    expect(searched.items[0]?.domain).toBe("json-tool.io");
+    expect(filtered.matched).toBe(1);
+    expect(filtered.items[0]?.domain).toBe("json-tool.io");
+    expect(filtered.dates.length).toBe(2);
+
+    const pin = (await (await fetch(`${base}/api/sites/pinterest`)).json()) as {
+      total: number;
+      items: { domain: string; url: string }[];
+    };
+    expect(pin.total).toBe(1);
+    expect(pin.items[0]?.domain).toBe("marymaxim.com");
 
     const paged = (await (await fetch(`${base}/api/sites/tools?limit=1&offset=1`)).json()) as {
       items: { domain: string }[];
@@ -251,6 +281,7 @@ test("panel：sites 页面 + 规则列表 + 搜索", async () => {
     expect(paged.items[0]?.domain).toBe("json-tool.io");
 
     expect((await fetch(`${base}/api/sites/nope`)).status).toBe(404);
+    expect((await fetch(`${base}/api/sites/tools?date=2026-13-99`)).status).toBe(422);
     expect((await fetch(`${base}/api/sites/tools?limit=0`)).status).toBe(422);
   } finally {
     server.stop(true);

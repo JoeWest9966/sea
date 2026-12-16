@@ -10,7 +10,7 @@
 | scheduler（调度） | `scheduler/` | 任务队列 + 并发 worker；按 `scheduler/*.json` 的命令模板启动 blender / auditor |
 | pinscan（站内预筛） | `pinscan/` | `audits` 里 `verdict='1'` 的工具站 → Scrapling 扫首页 → 判断站内有没有 Pinterest 痕迹 → 写 `pin_scans` |
 | pinterest（验证层） | `pinterest/` | `pin_scans` / `audits` 的工具站 → DuckDuckGo `site:pinterest.com <域名>` + 抓 Pin 页 → 写 `pinterest_checks` |
-| sites（站点视图） | `sites/` + `panel/public/sites.html` | 按数据库规则展示站点链接（第一条规则：工具站）；新规则只在 `sites/rules.ts` 加一条；由 panel 出页面、dbapi 出接口 |
+| sites（站点视图） | `sites/` + `panel/public/sites.html` | 按数据库规则展示站点链接（当前：工具站、有 Pinterest）；新规则只在 `sites/rules.ts` 加一条；由 panel 出页面、dbapi 出接口 |
 | panel（前端面板） | `panel/` | 首页方块导航 + `/blender` `/auditor` `/sites` `/scheduler` `/pinterest` `/pinscan` |
 
 ## 分离部署（每个模块一条命令，直接复制）
@@ -119,7 +119,7 @@ bunx tsc --noEmit
 
 ## sites（站点视图）
 
-- 页面：`/sites`。左侧是规则列表，右侧是当前规则的站点卡片（域名直链、类型标签、标题、判定理由、置信度/日期），支持关键词搜索与分页/加载更多。
-- 数据来源：`sites/rules.ts` 的 `SITE_RULES`；每条规则的 `sql` 返回 `url, title, tool_kind, confidence, reason, judged_at, model` 这些列即可，新增规则后页面和 `/api/sites` 自动出现，不用改前端。
-- 第一条规则「工具站」取 `audits` 里 `verdict='1'` 的站点（同 URL 取最新一次，按判定时间倒序）。
-- 接口：dbapi / panel 暴露 `GET /api/sites`（规则+条数）和 `GET /api/sites/<ruleId>?q=&limit=&offset=`（分页查询）；本机无 `data/remote.json` 时读本地 SQLite。
+- 页面：`/sites`。顶部一排规则标签，左侧按日期筛选，右侧只显示可点击的域名卡片；支持分页/加载更多。
+- 数据来源：`sites/rules.ts` 的 `SITE_RULES`；每条规则的 `sql` 返回 `url, title, tool_kind, confidence, reason, judged_at, model` 这些列（日期筛选取 `judged_at` 的日期部分），新增规则后页面和 `/api/sites` 自动出现，不用改前端。
+- 当前规则：「工具站」取 `audits` 里 `verdict='1'` 的站点（同 URL 取最新一次，按判定时间倒序）；「有 Pinterest」取 `pin_scans` 里 `status='ok' AND has_pinterest=1` 的站点（按扫描时间倒序）。
+- 接口：dbapi / panel 暴露 `GET /api/sites`（规则+条数）和 `GET /api/sites/<ruleId>?date=YYYY-MM-DD&limit=&offset=`（按日期筛选+分页）；本机无 `data/remote.json` 时读本地 SQLite。
