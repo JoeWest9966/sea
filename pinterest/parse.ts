@@ -108,16 +108,40 @@ function parseMetaTags(html: string): Map<string, string> {
 }
 
 function firstJsonString(html: string, key: string): string | null {
-  const re = new RegExp(`"${key}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)"`);
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html))) {
-    const raw = m[1] ?? "";
-    if (!raw) continue;
-    try {
-      return JSON.parse(`"${raw}"`) as string;
-    } catch {
-      return raw;
+  const needle = `"${key}"`;
+  let from = 0;
+  while (from < html.length) {
+    const pos = html.indexOf(needle, from);
+    if (pos < 0) return null;
+    let i = pos + needle.length;
+    from = i;
+    while (i < html.length && /\s/.test(html[i] ?? "")) i += 1;
+    if (html[i] !== ":") continue;
+    i += 1;
+    while (i < html.length && /\s/.test(html[i] ?? "")) i += 1;
+    if (html[i] !== '"') continue;
+    const start = i;
+    i += 1;
+    let escaped = false;
+    while (i < html.length) {
+      const ch = html[i] ?? "";
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') {
+        const raw = html.slice(start, i + 1);
+        let value = "";
+        try {
+          value = JSON.parse(raw) as string;
+        } catch {
+          value = raw.slice(1, -1);
+        }
+        if (value) return value;
+        from = i + 1;
+        break;
+      }
+      i += 1;
     }
+    if (i >= html.length) return null;
   }
   return null;
 }
