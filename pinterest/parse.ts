@@ -303,13 +303,22 @@ export function isWithinMonths(date: Date, now: Date, months = 3): boolean {
   return date.getTime() >= cutoff.getTime();
 }
 
+function compactText(s: string): string {
+  return s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
+
 export function pinMatchesDomain(pin: PinMeta, domainInput: string): boolean {
   const domain = normalizeDomain(domainInput);
   if (!domain) return false;
   const src = pin.sourceDomain?.toLowerCase();
   if (src && (src === domain || src.endsWith(`.${domain}`))) return true;
-  const text = `${pin.title} ${pin.description}`.toLowerCase();
-  return text.includes(domain);
+  const text = `${pin.title} ${pin.description} ${pin.accountUrl ?? ""}`.toLowerCase();
+  if (text.includes(domain)) return true;
+  // Google site: 对品牌名常返回 "Mary Maxim" 这种拆词结果（文本里没有 .com）；
+  // 用去分隔符后的品牌串兜底，但短品牌不走这条避免误伤。
+  const brand = compactText(domain.split(".")[0] ?? "");
+  if (brand.length < 4) return false;
+  return compactText(text).includes(brand);
 }
 
 export function formatUsDate(d: Date): string {

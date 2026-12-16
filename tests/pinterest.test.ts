@@ -88,6 +88,14 @@ test("pinterest：Pin 来源/文本匹配域名，过滤模糊结果", () => {
   const pin = parsePinPage(pinHtml({}), "https://www.pinterest.com/pin/x--1/");
   expect(pinMatchesDomain(pin, "marymaxim.com")).toBe(true);
   expect(pinMatchesDomain(pin, "other.com")).toBe(false);
+  const brandOnly = parsePinPage(
+    pinHtml({ title: "Crochet Pattern for Mary Maxim", desc: "Create yarn project", source: "" }),
+    "https://www.pinterest.com/pin/x--2/",
+  );
+  brandOnly.sourceDomain = null;
+  brandOnly.sourceUrl = null;
+  expect(pinMatchesDomain(brandOnly, "marymaxim.com")).toBe(true);
+  expect(pinMatchesDomain(brandOnly, "other.com")).toBe(false);
   const textOnly = {
     ...pin,
     sourceUrl: null,
@@ -162,7 +170,7 @@ test("pinterest：模糊 Pinterest 结果不误判；部分失败记 unknown", a
   const fuzzy = await checkDomain("marymaxim.com", {
     now: () => now,
     search: async () => ({ status: "ok", results: [], pinUrls: ["https://www.pinterest.com/pin/x--1/"] }),
-    fetchPin: async () => pinHtml({ source: "https://unrelated.example.com/a" }),
+    fetchPin: async () => pinHtml({ title: "Random Pins", desc: "Unrelated", source: "https://unrelated.example.com/a" }),
   });
   expect(fuzzy.status).toBe("ok");
   expect(fuzzy.has_pin).toBe(0);
