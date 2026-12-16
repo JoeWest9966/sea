@@ -47,11 +47,12 @@ git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun
 - `SEA_PINSCAN_PROXY`：pinscan 用 Scrapling 抓取时的代理（也可写在 `pinscan/config.json`）
 - `SEA_PINTEREST_PROXY` / `SEA_PINTEREST_PROXY_POOL`：pinterest 请求 DuckDuckGo / Pin 页用的单个代理 / 逗号分隔代理池（鸭子挑战时自动轮换）
 
-## 远程 DB（当前部署：DB + blender + auditor 在 999，scheduler/panel 在本机）
+## 远程 DB（当前部署：DB + blender 在 999，auditor 在 Debian13，scheduler/panel 在本机）
 
-- 999 上：`/opt/sea` 跑 blender + auditor（pi + sea-auditor 扩展/技能）+ dbapi（systemd `sea-dbapi`，端口 `8110`，Bearer token 鉴权），SQLite 在 `/opt/sea/data/sea.db`。
+- 999 上：`/opt/sea` 跑 blender + dbapi（systemd `sea-dbapi`，端口 `8110`，Bearer token 鉴权），SQLite 在 `/opt/sea/data/sea.db`。
+- Debian13（`100.114.84.54:22`，WSL Debian 13 / `172.22.14.214`）：跑 auditor 的 pi + sea-auditor 扩展/技能；`/opt/sea/data/remote.json` 指向 999 的 dbapi，判定结果仍写 999 的库。
 - 本机：`data/remote.json` 存 `{ "url": "http://152.53.165.119:8110", "token": "..." }`；panel / pinscan 自动走远程，没有该文件则回退本机 SQLite。
-- scheduler 的 `scheduler/blender.json` 通过 ssh 在 999 上执行 blender；`scheduler/auditor.json` 也通过 ssh 在 999 上执行 pi（cwd `/opt/sea`、`SEA_DB=/opt/sea/data/sea.db`），扩展直接写 999 本地库。
+- scheduler 的 `scheduler/blender.json` 通过 ssh 在 999 上执行 blender；`scheduler/auditor.json` 通过 ssh 在 Debian13 上执行 pi（cwd `/opt/sea`、`SEA_REMOTE_CONFIG=/opt/sea/data/remote.json`），扩展走 dbapi 读写 999 的库。
 
 ## 本机一起跑
 

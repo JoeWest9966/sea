@@ -28,7 +28,10 @@ export function adaptTemplateCommand(command: string): string {
   return c;
 }
 
-/** 把本机模板命令包成 SSH 到 999 执行的 auditor 命令（cwd 改 /opt/sea，带 SEA_DB，SSH 连接复用+重试）。 */
+/**
+ * 把本机模板命令包成 SSH 到 Debian13 执行的 auditor 命令。
+ * DB 仍留在 999：cwd 改 /opt/sea，用 SEA_REMOTE_CONFIG 指向 999 dbapi 配置（不设 SEA_DB）。
+ */
 export function toRemoteAuditorCommand(localCommand: string): string {
   let remote = localCommand;
   remote = remote.replace(
@@ -37,17 +40,18 @@ export function toRemoteAuditorCommand(localCommand: string): string {
   );
   if (!remote.startsWith("cd '/opt/sea'")) remote = `cd '/opt/sea' && ${remote}`;
 
+  remote = remote.replace(/\bSEA_DB=[^\s]+\s+/, "");
   if (/\benv\s+-u\b/.test(remote)) {
-    remote = remote.replace(/\benv\s+-u\b/, "SEA_DB=/opt/sea/data/sea.db env -u");
+    remote = remote.replace(/\benv\s+-u\b/, "SEA_REMOTE_CONFIG=/opt/sea/data/remote.json env -u");
   } else if (/&&\s*pi(?=\s)/.test(remote)) {
-    remote = remote.replace(/&&\s*pi(?=\s)/, "&& SEA_DB=/opt/sea/data/sea.db pi");
-  } else if (/^SEA_DB=/.test(remote) === false) {
-    remote = `SEA_DB=/opt/sea/data/sea.db ${remote}`;
+    remote = remote.replace(/&&\s*pi(?=\s)/, "&& SEA_REMOTE_CONFIG=/opt/sea/data/remote.json pi");
+  } else if (/^SEA_REMOTE_CONFIG=/.test(remote) === false) {
+    remote = `SEA_REMOTE_CONFIG=/opt/sea/data/remote.json ${remote}`;
   }
 
-  const key = process.env.SEA_SSH_KEY ?? "/root/.ssh/sea_9996696";
-  const port = process.env.SEA_SSH_PORT ?? "9551";
-  const host = process.env.SEA_SSH_HOST ?? "root@152.53.165.119";
+  const key = process.env.SEA_AUDITOR_SSH_KEY ?? process.env.SEA_SSH_KEY ?? "/root/.ssh/sea_debian13";
+  const port = process.env.SEA_AUDITOR_SSH_PORT ?? process.env.SEA_SSH_PORT ?? "22";
+  const host = process.env.SEA_AUDITOR_SSH_HOST ?? process.env.SEA_SSH_HOST ?? "root@100.114.84.54";
   const sshOpts = [
     `-i ${key}`,
     "-o IdentitiesOnly=yes",
