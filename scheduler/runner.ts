@@ -315,11 +315,16 @@ export class Scheduler {
     this.auditorConcurrency = this.readConcurrency("auditor_concurrency", 2);
     this.pinscanConcurrency = this.readConcurrency("pinscan_concurrency", 2);
 
-    // 上次进程退出时没跑完的任务标记失败
+    // 上次进程退出时没跑完的任务标记失败，并修正 run 计数避免页面显示幽灵 running/queued
+    const nowIso = new Date().toISOString();
     this.db
       .query("UPDATE jobs SET status = 'failed', error = '服务重启中断', finished_at = ? WHERE status IN ('queued', 'running')")
-      .run(new Date().toISOString());
-    this.db.query("UPDATE runs SET status = 'failed', finished_at = ? WHERE status = 'running'").run(new Date().toISOString());
+      .run(nowIso);
+    this.db
+      .query(
+        "UPDATE runs SET status = 'failed', finished_at = ?, failed = failed + queued + running, queued = 0, running = 0 WHERE status = 'running'",
+      )
+      .run(nowIso);
     pruneJobs(this.db);
   }
 
