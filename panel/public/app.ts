@@ -3,6 +3,7 @@ import { chooseGrid } from "./grid.ts";
 interface Stats {
   pages: number;
   audits: number;
+  tools: number;
 }
 
 interface Job {
@@ -99,13 +100,17 @@ async function loadStats(): Promise<Stats | null> {
 async function setupCounters(): Promise<void> {
   const page = document.body.dataset.page;
   const counter = document.getElementById("count");
+  const toolCounter = document.getElementById("tool-count");
   const tiles = [...document.querySelectorAll<HTMLElement>(".tile [data-stat]")];
-  if (!counter && tiles.length === 0) return;
+  if (!counter && !toolCounter && tiles.length === 0) return;
 
   const stats = await loadStats();
   if (counter) {
     const key = page === "blender" ? "pages" : "audits";
     counter.textContent = stats ? String(stats[key]) : "加载失败";
+  }
+  if (toolCounter) {
+    toolCounter.textContent = stats ? String(stats.tools) : "加载失败";
   }
   for (const el of tiles) {
     const key = el.dataset.stat as keyof Stats;

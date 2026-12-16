@@ -48,8 +48,9 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
     const stats = (await (await fetch(`${base}/api/stats`, { headers: { authorization: "Bearer secret" } })).json()) as {
       pages: number;
       audits: number;
+      tools: number;
     };
-    expect(stats).toEqual({ pages: 2, audits: 0 });
+    expect(stats).toEqual({ pages: 2, audits: 0, tools: 0 });
 
     const model = "test/model";
     const nf = (await (await post("/api/audit/next", { model, prompt_version: "v1", domain: "nope.com" })).json()) as {

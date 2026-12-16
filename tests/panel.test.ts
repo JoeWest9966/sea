@@ -8,28 +8,34 @@ import { startPanel } from "../panel/server.ts";
 import { PAGES } from "../panel/pages.ts";
 import { chooseGrid } from "../panel/public/grid.ts";
 
-function tempDb(pages: number, audits: number): { file: string; dir: string } {
+function tempDb(pages: number, audits: number, tools = 0): { file: string; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), "sea-panel-"));
   const file = join(dir, "sea.db");
   const db = new Database(file, { create: true });
-  db.exec("CREATE TABLE pages (url TEXT PRIMARY KEY); CREATE TABLE audits (id INTEGER PRIMARY KEY);");
+  db.exec("CREATE TABLE pages (url TEXT PRIMARY KEY); CREATE TABLE audits (id INTEGER PRIMARY KEY, url TEXT, verdict TEXT);");
   for (let i = 0; i < pages; i++) db.query("INSERT INTO pages (url) VALUES (?)").run(`https://p${i}.com`);
-  for (let i = 0; i < audits; i++) db.query("INSERT INTO audits (id) VALUES (?)").run(i + 1);
+  for (let i = 0; i < audits; i++) {
+    db.query("INSERT INTO audits (id, url, verdict) VALUES (?, ?, ?)").run(
+      i + 1,
+      `https://a${i}.com`,
+      i < tools ? "1" : "0",
+    );
+  }
   db.close();
   return { file, dir };
 }
 
-test("panel：readStats 数 pages / audits 行数", () => {
-  const { file, dir } = tempDb(3, 2);
+test("panel：readStats 数 pages / audits 行数 / 工具站数", () => {
+  const { file, dir } = tempDb(3, 2, 1);
   try {
-    expect(readStats(file)).toEqual({ pages: 3, audits: 2 });
+    expect(readStats(file)).toEqual({ pages: 3, audits: 2, tools: 1 });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("panel：缺库或缺表返回 0", () => {
-  expect(readStats("/tmp/sea-panel-no-such.db")).toEqual({ pages: 0, audits: 0 });
+  expect(readStats("/tmp/sea-panel-no-such.db")).toEqual({ pages: 0, audits: 0, tools: 0 });
 });
 
 test("panel：首页方块按 PAGES 清单自动生成", async () => {
@@ -92,8 +98,10 @@ test("panel：两页 HTML + /api/stats", async () => {
     expect(await blender.text()).toContain('data-page="blender"');
     const auditor = await fetch(`${base}/auditor`);
     expect(auditor.status).toBe(200);
-    expect(await auditor.text()).toContain('data-page="auditor"');
-    expect(await (await fetch(`${base}/api/stats`)).json()).toEqual({ pages: 5, audits: 1 });
+    const auditorHtml = await auditor.text();
+    expect(auditorHtml).toContain('data-page="auditor"');
+    expect(auditorHtml).toContain('id="tool-count"');
+    expect(await (await fetch(`${base}/api/stats`)).json()).toEqual({ pages: 5, audits: 1, tools: 0 });
     expect((await fetch(`${base}/`)).status).toBe(200);
   } finally {
     server.stop(true);

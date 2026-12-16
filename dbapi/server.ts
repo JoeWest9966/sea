@@ -268,7 +268,14 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
                 return 0;
               }
             };
-            return json({ pages: count("pages"), audits: count("audits") });
+            let tools = 0;
+            try {
+              const row = db.query("SELECT COUNT(DISTINCT url) AS n FROM audits WHERE verdict = '1'").get() as { n: number } | null;
+              tools = Number(row?.n ?? 0);
+            } catch {
+              tools = 0;
+            }
+            return json({ pages: count("pages"), audits: count("audits"), tools });
           } finally {
             db.close();
           }
