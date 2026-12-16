@@ -68,10 +68,10 @@ test("scheduler：并发数持久化 + 校验非法域名", async () => {
   const s = new Scheduler({ dbPath: db, commandFor: async () => "true", cwd: dir });
   try {
     s.setConcurrency(5);
-    s.setAuditorConcurrency(3);
+    s.setAuditorConcurrency(40);
     s.setPinscanConcurrency(4);
     expect(s.getStatus().concurrency).toBe(5);
-    expect(s.getStatus().auditor_concurrency).toBe(3);
+    expect(s.getStatus().auditor_concurrency).toBe(40);
     expect(s.getStatus().pinscan_concurrency).toBe(4);
     expect(() => s.enqueue("blender", ["bad domain; rm -rf /"])).toThrow(/非法域名/);
     expect(() => s.enqueue("blender", [])).toThrow(/没有域名/);
@@ -81,7 +81,7 @@ test("scheduler：并发数持久化 + 校验非法域名", async () => {
   const s2 = new Scheduler({ dbPath: db, commandFor: async () => "true", cwd: dir });
   try {
     expect(s2.getStatus().concurrency).toBe(5);
-    expect(s2.getStatus().auditor_concurrency).toBe(3);
+    expect(s2.getStatus().auditor_concurrency).toBe(40);
     expect(s2.getStatus().pinscan_concurrency).toBe(4);
   } finally {
     s2.close();

@@ -330,12 +330,12 @@ export class Scheduler {
 
   private readConcurrency(key: string, fallback: number): number {
     const raw = Number(getSetting(this.db, key) ?? fallback);
-    return Number.isInteger(raw) && raw >= 1 ? Math.min(raw, 32) : fallback;
+    return Number.isInteger(raw) && raw >= 1 ? raw : fallback;
   }
 
   setConcurrency(n: number): number {
     if (!Number.isInteger(n) || n < 1) throw new Error("并发数必须是 >= 1 的整数");
-    this.concurrency = Math.min(n, 32);
+    this.concurrency = n;
     setSetting(this.db, "concurrency", String(this.concurrency));
     this.pump();
     return this.concurrency;
@@ -343,7 +343,7 @@ export class Scheduler {
 
   setAuditorConcurrency(n: number): number {
     if (!Number.isInteger(n) || n < 1) throw new Error("auditor 并发数必须是 >= 1 的整数");
-    this.auditorConcurrency = Math.min(n, 32);
+    this.auditorConcurrency = n;
     setSetting(this.db, "auditor_concurrency", String(this.auditorConcurrency));
     this.pump();
     return this.auditorConcurrency;
@@ -351,7 +351,7 @@ export class Scheduler {
 
   setPinscanConcurrency(n: number): number {
     if (!Number.isInteger(n) || n < 1) throw new Error("pinscan 并发数必须是 >= 1 的整数");
-    this.pinscanConcurrency = Math.min(n, 32);
+    this.pinscanConcurrency = n;
     setSetting(this.db, "pinscan_concurrency", String(this.pinscanConcurrency));
     this.pump();
     return this.pinscanConcurrency;
