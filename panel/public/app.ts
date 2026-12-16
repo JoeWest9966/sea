@@ -172,6 +172,8 @@ function setupScheduler(): void {
 
   let concurrencyTouched = false;
   let auditorConcurrencyTouched = false;
+  let blenderActive = false;
+  let auditorActive = false;
 
   function syncForms(): void {
     const tranco = blenderSource.value === "tranco";
@@ -257,6 +259,15 @@ function setupScheduler(): void {
     else for (const job of failed) failedList.append(renderJobLine(job, true));
   }
 
+  function syncStartButtons(): void {
+    const startBlender = $<HTMLButtonElement>("start-blender");
+    const startAuditor = $<HTMLButtonElement>("start-auditor");
+    startBlender.textContent = blenderActive ? "停止 blender" : "启动 blender";
+    startBlender.className = blenderActive ? "btn btn--block btn--stop" : "btn btn--primary btn--block";
+    startAuditor.textContent = auditorActive ? "停止 auditor" : "启动 auditor";
+    startAuditor.className = auditorActive ? "btn btn--block btn--stop" : "btn btn--primary btn--block";
+  }
+
   async function refresh(): Promise<void> {
     try {
       const s = await api<SchedulerStatus>("/status");
@@ -266,6 +277,13 @@ function setupScheduler(): void {
       metricQueued.textContent = String(queued);
       metricDone.textContent = String(s.counts.done);
       metricFailed.textContent = String(s.counts.failed);
+      blenderActive =
+        Boolean(s.tranco?.active) ||
+        s.jobs.some((j) => j.kind === "blender" && (j.status === "running" || j.status === "queued"));
+      auditorActive =
+        Boolean(s.pending?.active) ||
+        s.jobs.some((j) => j.kind === "auditor" && (j.status === "running" || j.status === "queued"));
+      syncStartButtons();
       renderChips(s);
       renderLists(s.jobs);
 
@@ -314,6 +332,12 @@ function setupScheduler(): void {
 
   $("start-blender").addEventListener("click", async () => {
     try {
+      if (blenderActive) {
+        await api("/stop", { method: "POST", body: JSON.stringify({ kind: "blender" }) });
+        say("已停止 blender");
+        await refresh();
+        return;
+      }
       if (blenderSource.value === "tranco") {
         const rawLimit = limit.value.trim();
         const res = await api<{ ids: number[] }>("/jobs", {
@@ -351,6 +375,12 @@ function setupScheduler(): void {
 
   $("start-auditor").addEventListener("click", async () => {
     try {
+      if (auditorActive) {
+        await api("/stop", { method: "POST", body: JSON.stringify({ kind: "auditor" }) });
+        say("已停止 auditor");
+        await refresh();
+        return;
+      }
       if (auditorSource.value === "audit_pending") {
         const rawLimit = auditLimit.value.trim();
         const res = await api<{ ids: number[] }>("/jobs", {

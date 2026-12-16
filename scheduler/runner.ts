@@ -447,42 +447,73 @@ export class Scheduler {
     };
   }
 
-  stop(): void {
-    if (this.pendingTimer) {
+  /** 不传 kind = 全部停止；传 kind 只停该类型（无限来源、排队、运行中）。 */
+  stop(kind?: Kind): void {
+    if (kind !== undefined && !isKind(kind)) throw new Error(`未知任务类型: ${String(kind)}`);
+    const stopBlender = kind === undefined || kind === "blender";
+    const stopAuditor = kind === undefined || kind === "auditor";
+
+    if (stopAuditor && this.pendingTimer) {
       clearTimeout(this.pendingTimer);
       this.pendingTimer = null;
     }
-    if (this.tranco) {
+    if (stopBlender && this.tranco) {
       this.tranco.active = false;
       finishRun(this.db, this.tranco.runId, "stopped");
     }
-    if (this.pending) {
+    if (stopAuditor && this.pending) {
       this.pending.active = false;
       finishRun(this.db, this.pending.runId, "stopped");
     }
-    // 停止前把 auditor 的租约释放掉（排队中 + 运行中）
-    const queuedAuditor = this.db
-      .query("SELECT id, kind, domain FROM jobs WHERE status = 'queued' AND kind = 'auditor'")
-      .all() as Job[];
-    for (const job of queuedAuditor) this.releaseAuditor(job);
 
-    deleteQueuedJobs(this.db);
-    this.queue = [];
-    this.queueKinds.clear();
-    for (const [id, proc] of this.running) {
+    // 停止前把要删掉的 auditor 排队任务租约释放
+    const queued = (
+      kind
+        ? this.db.query("SELECT id, kind, domain FROM jobs WHERE status = 'queued' AND kind = ?").all(kind)
+        : this.db.query("SELECT id, kind, domain FROM jobs WHERE status = 'queued'").all()
+    ) as Job[];
+    for (const job of queued) this.releaseAuditor(job);
+
+    deleteQueuedJobs(this.db, kind);
+    if (kind) {
+      this.queue = this.queue.filter((id) => this.queueKinds.get(id) !== kind);
+      for (const [id, k] of [...this.queueKinds]) {
+        if (k === kind) this.queueKinds.delete(id);
+      }
+    } else {
+      this.queue = [];
+      this.queueKinds.clear();
+    }
+
+    const runningIds: number[] = [];
+    for (const id of this.running.keys()) {
+      const job = getJob(this.db, id);
+      if (!job) continue;
+      if (kind && job.kind !== kind) continue;
+      runningIds.push(id);
+    }
+    for (const id of runningIds) {
+      const proc = this.running.get(id) ?? null;
       const job = getJob(this.db, id);
       this.cancelled.add(id);
       if (proc) proc.kill("SIGTERM");
       if (job) this.releaseAuditor(job);
       markFinished(this.db, id, "failed", null, "已停止", null);
+      this.running.delete(id);
+      this.runningKinds.delete(id);
     }
-    this.running.clear();
-    this.runningKinds.clear();
+
     const run = currentRun(this.db);
-    if (run && run.status === "running" && !this.tranco?.active && !this.pending?.active) {
-      finishRun(this.db, run.id, "stopped");
+    if (run && run.status === "running") {
+      const activeInfinite =
+        (this.tranco?.active && this.tranco.runId === run.id) ||
+        (this.pending?.active && this.pending.runId === run.id);
+      if (!activeInfinite && (kind === undefined || run.kind === kind)) {
+        finishRun(this.db, run.id, "stopped");
+      }
     }
     pruneJobs(this.db);
+    if (!this.closed) this.pump();
   }
 
   close(): void {

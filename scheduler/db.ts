@@ -168,18 +168,20 @@ export function markFinished(
   pruneJobs(db);
 }
 
-/** 删除排队任务（停止/清理时用），并同步 run 计数。 */
-export function deleteQueuedJobs(db: Database): void {
-  const rows = db.query("SELECT run_id, COUNT(*) AS n FROM jobs WHERE status = 'queued' GROUP BY run_id").all() as {
-    run_id: number | null;
-    n: number;
-  }[];
+/** 删除排队任务（停止/清理时用），可按任务类型过滤，并同步 run 计数。 */
+export function deleteQueuedJobs(db: Database, kind?: Kind): void {
+  const rows = (
+    kind
+      ? db.query("SELECT run_id, COUNT(*) AS n FROM jobs WHERE status = 'queued' AND kind = ? GROUP BY run_id").all(kind)
+      : db.query("SELECT run_id, COUNT(*) AS n FROM jobs WHERE status = 'queued' GROUP BY run_id").all()
+  ) as { run_id: number | null; n: number }[];
   for (const r of rows) {
     if (r.run_id !== null) {
       db.query("UPDATE runs SET queued = MAX(queued - ?, 0) WHERE id = ?").run(r.n, r.run_id);
     }
   }
-  db.query("DELETE FROM jobs WHERE status = 'queued'").run();
+  if (kind) db.query("DELETE FROM jobs WHERE status = 'queued' AND kind = ?").run(kind);
+  else db.query("DELETE FROM jobs WHERE status = 'queued'").run();
 }
 
 export function finishRun(db: Database, id: number, status: RunStatus): void {

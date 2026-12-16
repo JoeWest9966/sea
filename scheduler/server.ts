@@ -101,7 +101,11 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
           });
         }
         if (req.method === "POST" && pathname === "/api/stop") {
-          scheduler.stop();
+          const body = (await req.json().catch(() => ({}))) as { kind?: unknown };
+          if (body.kind !== undefined && !isKind(body.kind)) {
+            return json({ error: "kind 必须是 blender 或 auditor" }, 422);
+          }
+          scheduler.stop(body.kind);
           return json({ ok: true, status: scheduler.getStatus() });
         }
         if (req.method === "GET" && pathname === "/api/commands") {

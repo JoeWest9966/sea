@@ -616,3 +616,11 @@ code {
   .metric:nth-child(-n + 2) { border-bottom: 1px solid var(--line); }
   .sched-msg { margin-left: 0; }
 }
+
+.btn--stop {
+  background: #b3261e;
+  border-color: #b3261e;
+  color: #fff;
+}
+
+.btn--stop:hover { opacity: 0.88; }

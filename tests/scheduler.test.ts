@@ -140,6 +140,11 @@ test("scheduler：HTTP API 状态 / 入队 / 并发 / 停止 / 命令读写", as
       body: JSON.stringify({ command: "echo {domain}" }),
     });
     expect(put.status).toBe(200);
+    const badStop = await post("/api/stop", { kind: "bad" });
+    expect(badStop.status).toBe(422);
+    const stopBlender = await post("/api/stop", { kind: "blender" });
+    expect(stopBlender.status).toBe(200);
+
     const noPlaceholder = await fetch(`${base}/api/commands/blender`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
@@ -150,6 +155,48 @@ test("scheduler：HTTP API 状态 / 入队 / 并发 / 停止 / 命令读写", as
     await saveCommand("blender", originalBlender);
     server.stop(true);
     scheduler.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：按任务类型单独停止", async () => {
+  const { dir, db } = tmp();
+  let trancoCalls = 0;
+  let pendingCalls = 0;
+  const s = new Scheduler({
+    dbPath: db,
+    commandFor: async () => "sleep 5",
+    cwd: dir,
+    sampleTranco: async ({ count }) => Array.from({ length: count }, () => `t${++trancoCalls}.com`),
+    samplePending: async ({ count }) => Array.from({ length: count }, () => `p${++pendingCalls}.com`),
+    releasePending: async () => {},
+  });
+  try {
+    s.setConcurrency(1);
+    s.setAuditorConcurrency(1);
+    await s.startTranco({ excludeTop: 100000, limit: null });
+    await s.startPending({ limit: null });
+    await waitFor(() => {
+      const st = s.getStatus();
+      return (
+        st.jobs.some((j) => j.kind === "blender" && j.status === "running") &&
+        st.jobs.some((j) => j.kind === "auditor" && j.status === "running")
+      );
+    });
+
+    s.stop("blender");
+    let st = s.getStatus();
+    expect(st.tranco?.active).toBe(false);
+    expect(st.pending?.active).toBe(true);
+    expect(st.jobs.filter((j) => j.kind === "blender" && (j.status === "running" || j.status === "queued"))).toHaveLength(0);
+    await waitFor(() => s.getStatus().jobs.some((j) => j.kind === "auditor" && j.status === "running"));
+
+    s.stop("auditor");
+    st = s.getStatus();
+    expect(st.pending?.active).toBe(false);
+    expect(st.running).toBe(0);
+  } finally {
+    s.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });
