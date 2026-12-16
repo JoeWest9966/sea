@@ -90,6 +90,13 @@
           <textarea id="domains-blender" rows="4" placeholder="akerun.com&#10;whatstheid.com"></textarea>
         </label>
         <button id="start-blender" class="btn btn--primary btn--block">启动 blender</button>
+        <div class="mini-run">
+          <div class="card__head">
+            <h2>当前运行</h2>
+            <span id="blender-running-summary" class="muted"></span>
+          </div>
+          <div id="blender-running-list" class="job-list muted">—</div>
+        </div>
       </section>
 
       <section class="card start-card">
@@ -116,16 +123,15 @@
           <textarea id="domains-auditor" rows="4" placeholder="akerun.com&#10;whatstheid.com"></textarea>
         </label>
         <button id="start-auditor" class="btn btn--primary btn--block">启动 auditor</button>
+        <div class="mini-run">
+          <div class="card__head">
+            <h2>当前运行</h2>
+            <span id="auditor-running-summary" class="muted"></span>
+          </div>
+          <div id="auditor-running-list" class="job-list muted">—</div>
+        </div>
       </section>
     </div>
-
-    <section class="card">
-      <div class="card__head">
-        <h2>当前运行</h2>
-        <span id="running-summary" class="muted"></span>
-      </div>
-      <div id="running-list" class="job-list muted">—</div>
-    </section>
 
     <section class="card">
       <div class="card__head">

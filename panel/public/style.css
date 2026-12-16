@@ -624,3 +624,13 @@ code {
 }
 
 .btn--stop:hover { opacity: 0.88; }
+
+.mini-run {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.mini-run h2 { font-size: var(--fs-xs); }

@@ -136,8 +136,10 @@ function setupScheduler(): void {
   const metricQueued = $<HTMLElement>("metric-queued");
   const metricDone = $<HTMLElement>("metric-done");
   const metricFailed = $<HTMLElement>("metric-failed");
-  const runningList = $<HTMLDivElement>("running-list");
-  const runningSummary = $<HTMLSpanElement>("running-summary");
+  const blenderRunningList = $<HTMLDivElement>("blender-running-list");
+  const blenderRunningSummary = $<HTMLSpanElement>("blender-running-summary");
+  const auditorRunningList = $<HTMLDivElement>("auditor-running-list");
+  const auditorRunningSummary = $<HTMLSpanElement>("auditor-running-summary");
   const failedList = $<HTMLDivElement>("failed-list");
 
   const blenderSource = $<HTMLSelectElement>("blender-source");
@@ -234,25 +236,30 @@ function setupScheduler(): void {
     if (activeChips.childElementCount === 0) add("暂无运行中的无限任务", "chip--idle");
   }
 
-  function renderLists(jobs: Job[]): void {
-    const running = jobs.filter((j) => j.status === "running");
-    const failed = jobs.filter((j) => j.status === "failed").slice(0, 5);
-
-    runningList.replaceChildren();
+  function renderKindRunning(
+    kind: "blender" | "auditor",
+    listEl: HTMLDivElement,
+    summaryEl: HTMLSpanElement,
+    jobs: Job[],
+  ): void {
+    const running = jobs
+      .filter((j) => j.kind === kind && j.status === "running")
+      .sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""));
+    listEl.replaceChildren();
     if (running.length === 0) {
-      runningList.textContent = "—";
-      runningSummary.textContent = "";
-    } else {
-      const shown = running.slice(0, 10);
-      for (const job of shown) runningList.append(renderJobLine(job, false));
-      if (running.length > shown.length) {
-        const more = document.createElement("div");
-        more.className = "job-more muted";
-        more.textContent = `还有 ${running.length - shown.length} 条运行中未显示`;
-        runningList.append(more);
-      }
-      runningSummary.textContent = `显示前 ${shown.length} 条 / 共 ${running.length} 条`;
+      listEl.textContent = "—";
+      summaryEl.textContent = "";
+      return;
     }
+    const shown = running.slice(0, 3);
+    for (const job of shown) listEl.append(renderJobLine(job, false));
+    summaryEl.textContent = `最近 ${shown.length} 条 / 共 ${running.length} 条`;
+  }
+
+  function renderLists(jobs: Job[]): void {
+    const failed = jobs.filter((j) => j.status === "failed").slice(0, 5);
+    renderKindRunning("blender", blenderRunningList, blenderRunningSummary, jobs);
+    renderKindRunning("auditor", auditorRunningList, auditorRunningSummary, jobs);
 
     failedList.replaceChildren();
     if (failed.length === 0) failedList.textContent = "—";
