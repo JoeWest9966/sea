@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { readStats } from "./db.ts";
 import { PAGES } from "./pages.ts";
 import { dbPath, loadConfig } from "../blender/config.ts";
+import { loadRemoteDb, type RemoteDb } from "../shared/remote.ts";
 
 export const PUBLIC_DIR = join(import.meta.dir, "public");
 
@@ -10,6 +11,8 @@ export interface PanelOptions {
   port?: number;
   hostname?: string;
   schedulerUrl?: string;
+  /** undefined = 读 data/remote.json；null = 强制本机库 */
+  remote?: RemoteDb | null;
 }
 
 const PAGE_FILES = new Map(PAGES.map((p) => [p.path, p.file]));
@@ -46,6 +49,7 @@ export function startPanel(opts: PanelOptions = {}) {
   const hostname = opts.hostname ?? "0.0.0.0";
   const port = opts.port ?? Number(process.env.SEA_PANEL_PORT ?? 8100);
   const schedulerUrl = (opts.schedulerUrl ?? process.env.SEA_SCHEDULER_URL ?? "http://127.0.0.1:8101").replace(/\/$/, "");
+  const remote = opts.remote === undefined ? loadRemoteDb() : opts.remote;
 
   return Bun.serve({
     hostname,
@@ -73,7 +77,19 @@ export function startPanel(opts: PanelOptions = {}) {
           return Response.json({ error: "scheduler 服务未启动" }, { status: 502 });
         }
       }
-      if (pathname === "/api/stats") return Response.json(readStats(dbFile));
+      if (pathname === "/api/stats") {
+        if (!remote) return Response.json(readStats(dbFile));
+        try {
+          const res = await fetch(`${remote.url}/api/stats`, {
+            headers: { authorization: `Bearer ${remote.token}` },
+            signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) return Response.json({ error: `远程 dbapi 返回 ${res.status}` }, { status: 502 });
+          return Response.json(await res.json());
+        } catch {
+          return Response.json({ error: "远程 dbapi 不可用" }, { status: 502 });
+        }
+      }
 
       const file = PAGE_FILES.get(pathname);
       if (file) return html(await Bun.file(join(PUBLIC_DIR, file)).text());

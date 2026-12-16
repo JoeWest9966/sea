@@ -1,0 +1,384 @@
+/**
+ * dbapi —— 部署在数据库所在机器（999）上的 HTTP 访问层。
+ * 让本机 auditor 扩展 / panel 能远程读写同一个 SQLite（audits / pages），
+ * 而 blender 仍直接读写本地 SQLite。
+ */
+
+import { Database } from "bun:sqlite";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { dbPath, loadConfig } from "../blender/config.ts";
+
+const TEXT_LIMIT = 1500;
+const LIST_LIMIT = 20;
+const DEFAULT_PROMPT_VERSION = "v1";
+
+export interface DbApiOptions {
+  dbPath?: string;
+  token?: string;
+  port?: number;
+  hostname?: string;
+}
+
+interface PageRow {
+  url: string;
+  title: string | null;
+  excerpt: string | null;
+  sitename: string | null;
+  author: string | null;
+  pagetype: string | null;
+  language: string | null;
+  text: string | null;
+  text_len: number | null;
+  fingerprint: string | null;
+  html_hash: string | null;
+  tables_count: number | null;
+  links_count: number | null;
+  dom: string | null;
+  error: string | null;
+}
+
+const PENDING_WHERE = `
+  p.error IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM audits a
+    WHERE a.url = p.url
+      AND a.prompt_version = ?
+      AND a.model = ?
+      AND COALESCE(a.fingerprint, a.html_hash, '') = COALESCE(p.fingerprint, p.html_hash, '')
+  )
+`;
+
+const PAGE_COLUMNS = `p.url, p.title, p.excerpt, p.sitename, p.author, p.pagetype, p.language,
+  p.text, p.text_len, p.fingerprint, p.html_hash, p.tables_count, p.links_count, p.dom, p.error`;
+
+function targetOf(params: { domain?: unknown; url?: unknown }): { url: string; domain: string } | null {
+  const raw = String(params.url ?? params.domain ?? "").trim().toLowerCase();
+  if (!raw) return null;
+  const withScheme = /^[a-z][a-z0-9+.-]*:\/\//.test(raw) ? raw : `https://${raw}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    return null;
+  }
+  const host = parsed.hostname.replace(/^www\./, "");
+  const path = parsed.pathname.replace(/\/+$/, "");
+  return { url: `${parsed.protocol}//${parsed.host}${path}`, domain: host };
+}
+
+function pendingCount(db: Database, promptVersion: string, model: string): number {
+  const row = db
+    .query(`SELECT COUNT(*) AS n FROM pages p WHERE ${PENDING_WHERE}`)
+    .get(promptVersion, model) as { n: number } | null;
+  return Number(row?.n ?? 0);
+}
+
+function nextPending(db: Database, promptVersion: string, model: string): PageRow | undefined {
+  return (
+    (db
+      .query(
+        `SELECT ${PAGE_COLUMNS}
+         FROM pages p
+         WHERE ${PENDING_WHERE}
+         ORDER BY p.first_seen ASC, p.url ASC
+         LIMIT 1`,
+      )
+      .get(promptVersion, model) as PageRow | null) ?? undefined
+  );
+}
+
+function findTarget(db: Database, target: { url: string; domain: string }): PageRow | undefined {
+  return (
+    (db
+      .query(
+        `SELECT ${PAGE_COLUMNS}
+         FROM pages p
+         WHERE p.url = ?1 OR p.domain = ?2
+         ORDER BY CASE WHEN p.url = ?1 THEN 0 ELSE 1 END, p.first_seen ASC
+         LIMIT 1`,
+      )
+      .get(target.url, target.domain) as PageRow | null) ?? undefined
+  );
+}
+
+function alreadyJudged(db: Database, page: PageRow, promptVersion: string, model: string): boolean {
+  const row = db
+    .query(
+      `SELECT 1 AS hit FROM audits a
+       WHERE a.url = ?1
+         AND COALESCE(a.fingerprint, a.html_hash, '') = ?2
+         AND a.prompt_version = ?3
+         AND a.model = ?4
+       LIMIT 1`,
+    )
+    .get(page.url, page.fingerprint ?? page.html_hash ?? "", promptVersion, model);
+  return Boolean(row);
+}
+
+function parseDom(raw: string | null): Record<string, unknown> | null {
+  if (!raw) return null;
+  try {
+    const dom = JSON.parse(raw) as Record<string, unknown>;
+    const list = (v: unknown): string[] => (Array.isArray(v) ? v.slice(0, LIST_LIMIT).map(String) : []);
+    return {
+      input: dom.input ?? 0,
+      select: dom.select ?? 0,
+      textarea: dom.textarea ?? 0,
+      button: dom.button ?? 0,
+      form: dom.form ?? 0,
+      placeholders: list(dom.placeholders),
+      button_texts: list(dom.button_texts),
+      tables: dom.tables ?? 0,
+      links: dom.links ?? 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function toEvidence(row: PageRow): Record<string, unknown> {
+  const text = row.text ?? "";
+  return {
+    url: row.url,
+    title: row.title,
+    excerpt: row.excerpt,
+    sitename: row.sitename,
+    author: row.author,
+    pagetype: row.pagetype,
+    language: row.language,
+    text: text.slice(0, TEXT_LIMIT),
+    text_truncated: text.length > TEXT_LIMIT,
+    text_len: row.text_len ?? text.length,
+    tables_count: row.tables_count ?? 0,
+    links_count: row.links_count ?? 0,
+    dom: parseDom(row.dom),
+  };
+}
+
+function openDb(path: string): Database {
+  if (!existsSync(path)) throw new Error(`dbapi: 数据库不存在 ${path}`);
+  const db = new Database(path);
+  db.exec("PRAGMA busy_timeout = 5000;");
+  return db;
+}
+
+function json(data: unknown, status = 200): Response {
+  return Response.json(data, { status });
+}
+
+function resolveToken(explicit: string | undefined, dbFile: string): string {
+  if (explicit !== undefined) return explicit.trim();
+  const env = process.env.SEA_DBAPI_TOKEN?.trim();
+  if (env) return env;
+  const file = process.env.SEA_DBAPI_TOKEN_FILE?.trim() || join(dirname(dbFile), "dbapi.token");
+  try {
+    return readFileSync(file, "utf-8").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function startDbApiServer(opts: DbApiOptions = {}) {
+  const dbFile = opts.dbPath ?? dbPath(loadConfig());
+  const token = resolveToken(opts.token, dbFile);
+  if (!token) throw new Error("dbapi: 缺少 token（SEA_DBAPI_TOKEN 或 dbapi.token 文件）");
+  const hostname = opts.hostname ?? "0.0.0.0";
+  const port = opts.port ?? Number(process.env.SEA_DBAPI_PORT ?? 8110);
+
+  return Bun.serve({
+    hostname,
+    port,
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      const auth = req.headers.get("authorization") ?? "";
+      if (auth !== `Bearer ${token}`) return json({ error: "unauthorized" }, 401);
+
+      try {
+        if (req.method === "GET" && pathname === "/api/health") return json({ ok: true });
+
+        if (req.method === "GET" && pathname === "/api/stats") {
+          const db = openDb(dbFile);
+          try {
+            const count = (table: string): number => {
+              try {
+                const row = db.query(`SELECT COUNT(*) AS n FROM ${table}`).get() as { n: number } | null;
+                return Number(row?.n ?? 0);
+              } catch {
+                return 0;
+              }
+            };
+            return json({ pages: count("pages"), audits: count("audits") });
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/audit/next") {
+          const body = (await req.json()) as {
+            domain?: unknown;
+            url?: unknown;
+            model?: unknown;
+            prompt_version?: unknown;
+          };
+          const model = String(body.model ?? "").trim();
+          if (!model) return json({ error: "缺少 model" }, 422);
+          const promptVersion = String(body.prompt_version ?? DEFAULT_PROMPT_VERSION).trim() || DEFAULT_PROMPT_VERSION;
+          const target = targetOf({ domain: body.domain, url: body.url });
+
+          const db = openDb(dbFile);
+          try {
+            const remaining = pendingCount(db, promptVersion, model);
+
+            if (target) {
+              const page = findTarget(db, target);
+              if (!page) {
+                return json({
+                  done: true,
+                  remaining,
+                  url: null,
+                  reason: "not_found",
+                  payload: { done: true, remaining, reason: "not_found", target: target.url, domain: target.domain },
+                });
+              }
+              if (page.error) {
+                return json({
+                  done: true,
+                  remaining,
+                  url: page.url,
+                  reason: "page_error",
+                  payload: { done: true, remaining, reason: "page_error", error: page.error },
+                });
+              }
+              if (alreadyJudged(db, page, promptVersion, model)) {
+                return json({
+                  done: true,
+                  remaining,
+                  url: page.url,
+                  reason: "cached",
+                  payload: { done: true, remaining, reason: "cached" },
+                });
+              }
+              return json({
+                done: false,
+                remaining,
+                url: page.url,
+                reason: null,
+                payload: { done: false, remaining, prompt_version: promptVersion, model, page: toEvidence(page) },
+              });
+            }
+
+            const row = nextPending(db, promptVersion, model);
+            if (!row) {
+              return json({
+                done: true,
+                remaining,
+                url: null,
+                reason: "empty",
+                payload: { done: true, remaining, reason: "empty", model, prompt_version: promptVersion },
+              });
+            }
+            return json({
+              done: false,
+              remaining,
+              url: row.url,
+              reason: null,
+              payload: { done: false, remaining, prompt_version: promptVersion, model, page: toEvidence(row) },
+            });
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/audit/close") {
+          const body = (await req.json()) as {
+            url?: unknown;
+            verdict?: unknown;
+            confidence?: unknown;
+            reason?: unknown;
+            tool_kind?: unknown;
+            model?: unknown;
+            prompt_version?: unknown;
+          };
+          const url = String(body.url ?? "").trim();
+          if (!url) return json({ error: "url 不能为空" }, 422);
+          const verdict = body.verdict;
+          if (verdict !== "0" && verdict !== "1" && verdict !== "unknown") {
+            return json({ error: "verdict 只能是 0 / 1 / unknown" }, 422);
+          }
+          const confidence = Number(body.confidence);
+          if (!Number.isFinite(confidence) || confidence < 0 || confidence > 1) {
+            return json({ error: "confidence 必须是 0–1 的数字" }, 422);
+          }
+          const reason = String(body.reason ?? "").trim();
+          if (!reason) return json({ error: "reason 不能为空" }, 422);
+          const toolKind = typeof body.tool_kind === "string" && body.tool_kind.trim() ? body.tool_kind.trim() : null;
+          const model = String(body.model ?? "").trim();
+          if (!model) return json({ error: "缺少 model" }, 422);
+          const promptVersion = String(body.prompt_version ?? DEFAULT_PROMPT_VERSION).trim() || DEFAULT_PROMPT_VERSION;
+
+          const db = openDb(dbFile);
+          try {
+            const page = db
+              .query("SELECT url, fingerprint, html_hash FROM pages WHERE url = ?")
+              .get(url) as { url: string; fingerprint: string | null; html_hash: string | null } | null;
+            if (!page) return json({ error: `pages 里没有 url=${url}（先跑 blender 采集）` }, 422);
+
+            const now = new Date().toISOString();
+            db.exec("BEGIN IMMEDIATE");
+            try {
+              const existing = db
+                .query(
+                  `SELECT id FROM audits
+                   WHERE url = ? AND COALESCE(fingerprint, html_hash, '') = ? AND prompt_version = ? AND model = ?`,
+                )
+                .get(url, page.fingerprint ?? page.html_hash ?? "", promptVersion, model) as { id: number } | null;
+
+              if (existing) {
+                db.query(
+                  `UPDATE audits
+                   SET fingerprint = ?, html_hash = ?, verdict = ?, confidence = ?, reason = ?, tool_kind = ?, judged_at = ?
+                   WHERE id = ?`,
+                ).run(page.fingerprint ?? null, page.html_hash ?? null, verdict, confidence, reason, toolKind, now, existing.id);
+              } else {
+                db.query(
+                  `INSERT INTO audits (url, fingerprint, html_hash, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ).run(url, page.fingerprint ?? null, page.html_hash ?? null, promptVersion, model, verdict, confidence, reason, toolKind, now);
+              }
+              db.exec("COMMIT");
+            } catch (error) {
+              db.exec("ROLLBACK");
+              throw error;
+            }
+
+            const remaining = pendingCount(db, promptVersion, model);
+            return json({
+              payload: {
+                ok: true,
+                url,
+                verdict,
+                confidence,
+                tool_kind: toolKind,
+                remaining,
+                model,
+                prompt_version: promptVersion,
+              },
+            });
+          } finally {
+            db.close();
+          }
+        }
+
+        return json({ error: "not found" }, 404);
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : String(err) }, 500);
+      }
+    },
+  });
+}
+
+if (import.meta.main) {
+  const server = startDbApiServer();
+  console.log(`sea dbapi: http://${server.hostname}:${server.port}/`);
+}

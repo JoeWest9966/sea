@@ -8,7 +8,8 @@
     "test": "bun test",
     "typecheck": "bunx tsc --noEmit",
     "panel": "bun run panel/server.ts",
-    "scheduler": "bun run scheduler/server.ts"
+    "scheduler": "bun run scheduler/server.ts",
+    "dbapi": "bun run dbapi/server.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

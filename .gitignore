@@ -7,3 +7,5 @@ data/*.db-*
 *.log
 .DS_Store
 panel/public/app.js
+data/remote.json
+data/*.token

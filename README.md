@@ -5,6 +5,7 @@
 | 模块 | 目录 | 职责 |
 |---|---|---|
 | blender（采集层） | `blender/` | 输入域名 → trafilatura + lxml 控件信号 → 写 `pages` 表 |
+| dbapi（数据库服务） | `dbapi/` | 部署在存 DB 的机器上，供本机 auditor 扩展 / panel 远程读写 SQLite |
 | auditor（判定层） | `auditor/schema.sql` + piforme 扩展/技能/模板 | 读 `pages` → LLM 判定 → 写 `audits` 表 |
 | scheduler（调度） | `scheduler/` | 任务队列 + 并发 worker；按 `scheduler/*.json` 的命令模板启动 blender / auditor |
 | panel（前端面板） | `panel/` | 首页方块导航 + blender / auditor 计数 + `/scheduler` 配置与运行状态页 |
@@ -12,8 +13,8 @@
 ## 分离部署（每个模块一条命令，直接复制）
 
 ```bash
-# blender（采集层）
-git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && uv sync
+# blender + dbapi（采集层 + 数据库 HTTP 服务，部署在存 DB 的爬虫机）
+git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && uv sync && bun run dbapi
 
 # auditor（判定层：建表；运行依赖 piforme 的 sea-auditor 扩展/技能/模板）
 git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && mkdir -p data && sqlite3 data/sea.db < auditor/schema.sql
@@ -32,6 +33,14 @@ git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun
 - `SEA_SCHEDULER_PORT`：调度服务端口（默认 `8101`）
 - `SEA_SCHEDULER_URL`：面板代理到的调度地址（默认 `http://127.0.0.1:8101`）
 - `SEA_SCHEDULER_DB`：调度状态库路径（默认 `data/scheduler.db`）
+- `SEA_DB_URL` / `SEA_DB_TOKEN`：本机访问远程 dbapi（也可写在 `data/remote.json`，格式 `{"url":"http://...","token":"..."}`）
+- `SEA_DBAPI_PORT`：dbapi 端口（默认 `8110`）；token 取 `SEA_DBAPI_TOKEN` 或 `data/dbapi.token`
+
+## 远程 DB（当前部署：DB + blender 在 999，auditor/scheduler/panel 在本机）
+
+- 999 上：`/opt/sea` 跑 blender + dbapi（systemd `sea-dbapi`，端口 `8110`，Bearer token 鉴权），SQLite 在 `/opt/sea/data/sea.db`。
+- 本机：`data/remote.json` 存 `{ "url": "http://152.53.165.119:8110", "token": "..." }`；auditor 扩展与 panel 自动走远程，没有该文件则回退本机 SQLite。
+- scheduler 的 `scheduler/blender.json` 通过 ssh 在 999 上执行 blender；`scheduler/auditor.json` 在本机跑 pi，扩展自动写 999 的 DB。
 
 ## 本机一起跑
 

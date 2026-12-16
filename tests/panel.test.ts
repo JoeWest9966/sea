@@ -34,7 +34,7 @@ test("panel：缺库或缺表返回 0", () => {
 
 test("panel：首页方块按 PAGES 清单自动生成", async () => {
   const { file, dir } = tempDb(0, 0);
-  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1" });
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", remote: null });
   try {
     const base = `http://${server.hostname}:${server.port}`;
     const home = await (await fetch(`${base}/`)).text();
@@ -66,7 +66,7 @@ test("panel：scheduler 页面 + 代理 /api/scheduler", async () => {
     },
   });
   const { file, dir } = tempDb(0, 0);
-  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", schedulerUrl: `http://127.0.0.1:${fake.port}` });
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", schedulerUrl: `http://127.0.0.1:${fake.port}`, remote: null });
   try {
     const base = `http://${server.hostname}:${server.port}`;
     const page = await fetch(`${base}/scheduler`);
@@ -84,7 +84,7 @@ test("panel：scheduler 页面 + 代理 /api/scheduler", async () => {
 
 test("panel：两页 HTML + /api/stats", async () => {
   const { file, dir } = tempDb(5, 1);
-  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1" });
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", remote: null });
   try {
     const base = `http://${server.hostname}:${server.port}`;
     const blender = await fetch(`${base}/blender`);
