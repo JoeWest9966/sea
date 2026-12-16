@@ -1,0 +1,5 @@
+{
+  "proxyPool": [],
+  "maxCandidates": 3,
+  "timeoutMs": 25000
+}

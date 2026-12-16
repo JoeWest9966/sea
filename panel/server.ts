@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { readStats } from "./db.ts";
+import { readPinterest, readStats } from "./db.ts";
 import { PAGES } from "./pages.ts";
 import { dbPath, loadConfig } from "../blender/config.ts";
 import { loadRemoteDb, type RemoteDb } from "../shared/remote.ts";
@@ -83,6 +83,20 @@ export function startPanel(opts: PanelOptions = {}) {
           const res = await fetch(`${remote.url}/api/stats`, {
             headers: { authorization: `Bearer ${remote.token}` },
             signal: AbortSignal.timeout(8000),
+          });
+          if (!res.ok) return Response.json({ error: `远程 dbapi 返回 ${res.status}` }, { status: 502 });
+          return Response.json(await res.json());
+        } catch {
+          return Response.json({ error: "远程 dbapi 不可用" }, { status: 502 });
+        }
+      }
+
+      if (pathname === "/api/pinterest") {
+        if (!remote) return Response.json(readPinterest(dbFile));
+        try {
+          const res = await fetch(`${remote.url}/api/pinterest/overview`, {
+            headers: { authorization: `Bearer ${remote.token}` },
+            signal: AbortSignal.timeout(10000),
           });
           if (!res.ok) return Response.json({ error: `远程 dbapi 返回 ${res.status}` }, { status: 502 });
           return Response.json(await res.json());

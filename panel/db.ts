@@ -1,5 +1,6 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
+import type { PinterestOverview, PinterestRow } from "../pinterest/store.ts";
 
 export interface Stats {
   pages: number;
@@ -31,6 +32,47 @@ export function readStats(dbFile: string): Stats {
   const db = new Database(dbFile, { readonly: true });
   try {
     return { pages: count(db, "pages"), audits: count(db, "audits"), tools: countTools(db) };
+  } finally {
+    db.close();
+  }
+}
+
+const EMPTY_PINTEREST: PinterestOverview = { total: 0, ok: 0, has_pin: 0, recent_3m: 0, unknown: 0, rows: [] };
+
+/** 只读面板的 pinterest_checks 汇总；表还没建时返回全 0。 */
+export function readPinterest(dbFile: string, limit = 50): PinterestOverview {
+  if (!existsSync(dbFile)) return EMPTY_PINTEREST;
+  const db = new Database(dbFile, { readonly: true });
+  try {
+    const counts = db
+      .query(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), 0) AS ok,
+           COALESCE(SUM(CASE WHEN status = 'ok' AND has_pin = 1 THEN 1 ELSE 0 END), 0) AS has_pin,
+           COALESCE(SUM(CASE WHEN status = 'ok' AND recent_3m = 1 THEN 1 ELSE 0 END), 0) AS recent_3m,
+           COALESCE(SUM(CASE WHEN status = 'unknown' THEN 1 ELSE 0 END), 0) AS unknown
+         FROM pinterest_checks`,
+      )
+      .get() as Omit<PinterestOverview, "rows"> | null;
+    const rows = db
+      .query(
+        `SELECT domain, url, has_pin, recent_3m, latest_pin_at, found_pins, recent_pins, account_url, status, reason, checked_at
+         FROM pinterest_checks
+         ORDER BY checked_at DESC, domain ASC
+         LIMIT ?`,
+      )
+      .all(limit) as PinterestRow[];
+    return {
+      total: Number(counts?.total ?? 0),
+      ok: Number(counts?.ok ?? 0),
+      has_pin: Number(counts?.has_pin ?? 0),
+      recent_3m: Number(counts?.recent_3m ?? 0),
+      unknown: Number(counts?.unknown ?? 0),
+      rows,
+    };
+  } catch {
+    return EMPTY_PINTEREST;
   } finally {
     db.close();
   }

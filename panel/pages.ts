@@ -18,4 +18,5 @@ export const PAGES: PanelPage[] = [
   { path: "/blender", file: "blender.html", name: "blender", desc: "采集层", statKey: "pages" },
   { path: "/auditor", file: "auditor.html", name: "auditor", desc: "判定层", statKey: "audits" },
   { path: "/scheduler", file: "scheduler.html", name: "scheduler", desc: "调度" },
+  { path: "/pinterest", file: "pinterest.html", name: "pinterest", desc: "验证层" },
 ];

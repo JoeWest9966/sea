@@ -8,7 +8,8 @@
 | dbapi（数据库服务） | `dbapi/` | 部署在存 DB 的机器上，供本机 auditor 扩展 / panel 远程读写 SQLite |
 | auditor（判定层） | `auditor/schema.sql` + piforme 扩展/技能/模板 | 读 `pages` → LLM 判定 → 写 `audits` 表 |
 | scheduler（调度） | `scheduler/` | 任务队列 + 并发 worker；按 `scheduler/*.json` 的命令模板启动 blender / auditor |
-| panel（前端面板） | `panel/` | 首页方块导航 + blender / auditor 计数 + `/scheduler` 配置与运行状态页 |
+| pinterest（验证层） | `pinterest/` | `audits` 里 `verdict='1'` 的工具站 → Google `site:pinterest.com <域名>` + 抓 Pin 页 → 写 `pinterest_checks` |
+| panel（前端面板） | `panel/` | 首页方块导航 + `/blender` `/auditor` `/scheduler` `/pinterest` |
 
 ## 分离部署（每个模块一条命令，直接复制）
 
@@ -21,6 +22,9 @@ git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && mkd
 
 # scheduler（调度模块）
 git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun run scheduler
+
+# pinterest（验证层；需要系统有 chromium + xvfb-run，读 audits verdict=1，写 pinterest_checks）
+git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && mkdir -p data && sqlite3 data/sea.db < pinterest/schema.sql && bun run pinterest check --domain marymaxim.com
 
 # panel（前端面板）
 git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun run panel
@@ -35,6 +39,8 @@ git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun
 - `SEA_SCHEDULER_DB`：调度状态库路径（默认 `data/scheduler.db`）
 - `SEA_DB_URL` / `SEA_DB_TOKEN`：本机访问远程 dbapi（也可写在 `data/remote.json`，格式 `{"url":"http://...","token":"..."}`）
 - `SEA_DBAPI_PORT`：dbapi 端口（默认 `8110`）；token 取 `SEA_DBAPI_TOKEN` 或 `data/dbapi.token`
+- `SEA_PINTEREST_PROXY` / `SEA_PINTEREST_PROXY_POOL`：pinterest 抓 Google 用的单个代理 / 逗号分隔代理池（验证码自动轮换）
+- `SEA_PINTEREST_CHROMIUM`：Chromium 可执行文件路径（默认 `chromium`；有 `xvfb-run` 时走非 headless）
 
 ## 远程 DB（当前部署：DB + blender 在 999，auditor/scheduler/panel 在本机）
 
@@ -74,3 +80,17 @@ bunx tsc --noEmit
 ```
 
 注意：blender 测试会设 `SEA_SSRF_PROTECTION=off`；线上默认开启。
+
+## pinterest（验证层）
+
+- 数据表：`pinterest_checks`（`domain` 主键、`url`、`has_pin` 0/1、`recent_3m` 0/1、`latest_pin_at`、`found_pins`、`recent_pins`、`account_url`、`status` ok/unknown、`reason`、`checked_at`），DDL 在 `pinterest/schema.sql`。
+- 入口：
+  ```bash
+  bun run pinterest check --domain marymaxim.com
+  bun run pinterest check --limit 20 --force
+  ```
+  不给 `--domain` 时自动从 `audits` 的 `verdict='1'` 工具站里取未查过的；本机有 `data/remote.json` 时自动走 dbapi 读写 999 的库。
+- 流程：用真实 Chromium（优先 Xvfb 非 headless）查 Google `site:pinterest.com <域名>`（普通 + 近 3 个月日期范围），解析 Pinterest 结果并跳到 Pin 页，抓 Pin 详情页读出 `created_at`、`pinterestapp:source`、`pinterestapp:pinner` 等，过滤掉只在文本/来源里真正匹配该域名的 Pin。
+- 取值：`has_pin=1` 有 Pin；`recent_3m=1` 近 3 个月有 Pin；Google 验证码、代理/SSL/页面加载失败写 `status='unknown'`，不记为 0。
+- 页面：`/pinterest` 显示已检查 / 有 Pin / 近 3 个月有 Pin / 未知 统计和最近结果。
+- 本机测试常用：`--proxy-pool "http://127.0.0.1:31006,http://127.0.0.1:31009"`；`--max-candidates 3 --timeout-ms 25000` 可在 `pinterest/config.json` 或命令行覆盖。

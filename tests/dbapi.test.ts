@@ -178,6 +178,50 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
     expect(sampled.domains).toEqual(["c.com"]);
     const badTop = await post("/api/tranco/sample", { exclude_top: -1, count: 1 });
     expect(badTop.status).toBe(422);
+
+    // pinterest 验证层：工具站队列 / 保存结果 / 汇总
+    const ptools = (await (
+      await fetch(`${base}/api/pinterest/tools?limit=5`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { tools: { domain: string; url: string }[]; remaining: number };
+    expect(ptools.tools.some((t) => t.domain === "a.com")).toBe(true);
+    const saveBad = await post("/api/pinterest/save", {
+      domain: "a.com",
+      url: "https://a.com",
+      status: "ok",
+      has_pin: 2,
+      recent_3m: 0,
+      checked_at: "2026-12-16T00:00:00.000Z",
+    });
+    expect(saveBad.status).toBe(422);
+    const saveOk = await post("/api/pinterest/save", {
+      domain: "a.com",
+      url: "https://a.com",
+      status: "ok",
+      has_pin: 1,
+      recent_3m: 1,
+      latest_pin_at: "2026-12-07T10:00:00.000Z",
+      found_pins: 1,
+      recent_pins: 1,
+      account_url: "https://www.pinterest.com/craftlover/",
+      reason: "找到 1 个 Pin",
+      checked_at: "2026-12-16T00:00:00.000Z",
+    });
+    expect(saveOk.status).toBe(200);
+    const overview = (await (
+      await fetch(`${base}/api/pinterest/overview`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { total: number; has_pin: number; recent_3m: number; rows: { domain: string }[] };
+    expect(overview.total).toBe(1);
+    expect(overview.has_pin).toBe(1);
+    expect(overview.recent_3m).toBe(1);
+    expect(overview.rows[0]?.domain).toBe("a.com");
+    const ptoolsAfter = (await (
+      await fetch(`${base}/api/pinterest/tools?limit=5`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { tools: { domain: string }[] };
+    expect(ptoolsAfter.tools.some((t) => t.domain === "a.com")).toBe(false);
+    const ptoolsForce = (await (
+      await fetch(`${base}/api/pinterest/tools?limit=5&force=1`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { tools: { domain: string }[] };
+    expect(ptoolsForce.tools.some((t) => t.domain === "a.com")).toBe(true);
   } finally {
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });

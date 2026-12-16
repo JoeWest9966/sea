@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>sea · pinterest</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body data-page="pinterest">
+  <header class="bar">
+    <a class="bar__brand" href="/">sea</a>
+    <span class="bar__sep">/</span>
+    <span class="bar__section">pinterest</span>
+    <span class="bar__spacer"></span>
+    <a class="bar__nav" href="/">首页</a>
+    <a class="bar__nav" href="/blender">blender</a>
+    <a class="bar__nav" href="/auditor">auditor</a>
+    <a class="bar__nav" href="/scheduler">scheduler</a>
+  </header>
+
+  <main class="page page--wide pin-page">
+    <div class="metrics pin-metrics">
+      <div class="metric">
+        <span class="metric__label">已检查</span>
+        <strong id="pin-total">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric__label">有 Pin</span>
+        <strong id="pin-has">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric__label">近 3 个月有 Pin</span>
+        <strong id="pin-recent">—</strong>
+      </div>
+      <div class="metric">
+        <span class="metric__label">抓取失败 / 未知</span>
+        <strong id="pin-unknown">—</strong>
+      </div>
+    </div>
+
+    <section class="card">
+      <div class="card__head">
+        <h2>最近结果</h2>
+        <span id="pin-summary" class="muted"></span>
+      </div>
+      <div id="pin-list" class="job-list muted">—</div>
+    </section>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

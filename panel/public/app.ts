@@ -460,11 +460,117 @@ function setupScheduler(): void {
   setInterval(() => void refresh(), 1500);
 }
 
+interface PinterestRow {
+  domain: string;
+  url: string;
+  has_pin: number | null;
+  recent_3m: number | null;
+  latest_pin_at: string | null;
+  found_pins: number;
+  recent_pins: number;
+  account_url: string | null;
+  status: string;
+  reason: string | null;
+  checked_at: string;
+}
+
+interface PinterestOverview {
+  total: number;
+  ok: number;
+  has_pin: number;
+  recent_3m: number;
+  unknown: number;
+  rows: PinterestRow[];
+}
+
+function setupPinterest(): void {
+  const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+  const list = $<HTMLDivElement>("pin-list");
+  const summary = $<HTMLSpanElement>("pin-summary");
+
+  function renderRow(row: PinterestRow): HTMLDivElement {
+    const el = document.createElement("div");
+    el.className = "job-line pin-row";
+
+    const domain = document.createElement("span");
+    domain.className = "job-domain";
+    domain.textContent = row.domain;
+    el.append(domain);
+
+    const status = document.createElement("span");
+    if (row.status === "unknown") {
+      status.className = "tag pin-tag--unknown";
+      status.textContent = "未知";
+    } else if (row.recent_3m === 1) {
+      status.className = "tag pin-tag--yes";
+      status.textContent = "近3月有";
+    } else if (row.has_pin === 1) {
+      status.className = "tag pin-tag--old";
+      status.textContent = "有 Pin";
+    } else {
+      status.className = "tag";
+      status.textContent = "无 Pin";
+    }
+    el.append(status);
+
+    const latest = document.createElement("span");
+    latest.className = "job-dur";
+    latest.textContent = row.latest_pin_at ? row.latest_pin_at.slice(0, 10) : "—";
+    el.append(latest);
+
+    if (row.account_url) {
+      const a = document.createElement("a");
+      a.className = "pin-account";
+      a.href = row.account_url;
+      a.target = "_blank";
+      a.rel = "noreferrer";
+      a.textContent = row.account_url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "");
+      el.append(a);
+    } else {
+      const none = document.createElement("span");
+      none.className = "job-dur";
+      none.textContent = "—";
+      el.append(none);
+    }
+    return el;
+  }
+
+  async function refresh(): Promise<void> {
+    try {
+      const res = await fetch("/api/pinterest");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as PinterestOverview;
+      $<HTMLElement>("pin-total").textContent = String(data.total);
+      $<HTMLElement>("pin-has").textContent = String(data.has_pin);
+      $<HTMLElement>("pin-recent").textContent = String(data.recent_3m);
+      $<HTMLElement>("pin-unknown").textContent = String(data.unknown);
+      const rows = data.rows.slice(0, 20);
+      list.replaceChildren();
+      if (rows.length === 0) {
+        list.textContent = "—";
+        summary.textContent = "";
+      } else {
+        for (const row of rows) list.append(renderRow(row));
+        summary.textContent = `显示最近 ${rows.length} 条 / 共 ${data.total} 条`;
+      }
+    } catch (err) {
+      list.textContent = err instanceof Error ? err.message : "加载失败";
+    }
+  }
+
+  void refresh();
+  setInterval(() => void refresh(), 5000);
+}
+
 async function main(): Promise<void> {
   setupHome();
   const page = document.body.dataset.page;
   if (page === "scheduler") {
     setupScheduler();
+    return;
+  }
+  if (page === "pinterest") {
+    setupPinterest();
     return;
   }
   await setupCounters();

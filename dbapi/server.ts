@@ -9,6 +9,13 @@ import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { dbPath, loadConfig } from "../blender/config.ts";
+import {
+  ensurePinterestTable,
+  listPinterestTools,
+  readPinterestOverview,
+  savePinterestCheck,
+  type PinterestCheckInput,
+} from "../pinterest/store.ts";
 
 const TEXT_LIMIT = 1500;
 const LIST_LIMIT = 20;
@@ -241,6 +248,7 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
     const db = openDb(dbFile);
     try {
       ensureLeaseTable(db);
+      ensurePinterestTable(db);
     } finally {
       db.close();
     }
@@ -574,6 +582,71 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
                 prompt_version: promptVersion,
               },
             });
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "GET" && pathname === "/api/pinterest/tools") {
+          const url = new URL(req.url);
+          const limit = Number(url.searchParams.get("limit") ?? 20);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+            return json({ error: "limit 必须是 1–1000 的整数" }, 422);
+          }
+          const force = ["1", "true", "yes"].includes((url.searchParams.get("force") ?? "").toLowerCase());
+          const db = openDb(dbFile);
+          try {
+            return json(listPinterestTools(db, limit, force));
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "GET" && pathname === "/api/pinterest/overview") {
+          const url = new URL(req.url);
+          const limit = Number(url.searchParams.get("limit") ?? 50);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+            return json({ error: "limit 必须是 1–500 的整数" }, 422);
+          }
+          const db = openDb(dbFile);
+          try {
+            return json(readPinterestOverview(db, limit));
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/pinterest/save") {
+          const body = (await req.json()) as Record<string, unknown>;
+          const domain = String(body.domain ?? "").trim().toLowerCase();
+          if (!domain) return json({ error: "domain 不能为空" }, 422);
+          const url = String(body.url ?? "").trim();
+          if (!url) return json({ error: "url 不能为空" }, 422);
+          const status = body.status;
+          if (status !== "ok" && status !== "unknown") return json({ error: "status 只能是 ok / unknown" }, 422);
+          const hasPin = body.has_pin === null || body.has_pin === undefined ? null : Number(body.has_pin);
+          const recent3m = body.recent_3m === null || body.recent_3m === undefined ? null : Number(body.recent_3m);
+          if (hasPin !== null && hasPin !== 0 && hasPin !== 1) return json({ error: "has_pin 只能是 0 / 1 / null" }, 422);
+          if (recent3m !== null && recent3m !== 0 && recent3m !== 1) {
+            return json({ error: "recent_3m 只能是 0 / 1 / null" }, 422);
+          }
+          const input: PinterestCheckInput = {
+            domain,
+            url,
+            has_pin: hasPin,
+            recent_3m: recent3m,
+            latest_pin_at: typeof body.latest_pin_at === "string" && body.latest_pin_at ? body.latest_pin_at : null,
+            found_pins: Number.isFinite(Number(body.found_pins)) ? Number(body.found_pins) : 0,
+            recent_pins: Number.isFinite(Number(body.recent_pins)) ? Number(body.recent_pins) : 0,
+            account_url: typeof body.account_url === "string" && body.account_url.trim() ? body.account_url.trim() : null,
+            status,
+            reason: String(body.reason ?? "").trim(),
+            checked_at: typeof body.checked_at === "string" && body.checked_at ? body.checked_at : new Date().toISOString(),
+          };
+          const db = openDb(dbFile);
+          try {
+            savePinterestCheck(db, input);
+            return json({ ok: true });
           } finally {
             db.close();
           }

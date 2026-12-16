@@ -635,3 +635,38 @@ code {
 }
 
 .mini-run h2 { font-size: var(--fs-xs); }
+
+/* pinterest */
+.pin-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.pin-metrics { margin-top: 4px; }
+
+.pin-row {
+  align-items: center;
+  gap: 12px;
+}
+
+.pin-row .job-domain { flex: 0 0 220px; }
+
+.pin-account {
+  flex: 0 1 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: var(--fs-xs);
+  color: var(--fg-2);
+}
+
+.pin-tag--yes { border-color: #9bc7aa; color: #2f7d4f; }
+.pin-tag--old { border-color: #b8c7ef; color: #1d4ed8; }
+.pin-tag--unknown { border-color: #e0aaa6; color: #b3261e; }
+
+@media (max-width: 760px) {
+  .pin-row { flex-wrap: wrap; }
+  .pin-row .job-domain { flex-basis: 100%; }
+}

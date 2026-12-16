@@ -9,7 +9,8 @@
     "typecheck": "bunx tsc --noEmit",
     "panel": "bun run panel/server.ts",
     "scheduler": "bun run scheduler/server.ts",
-    "dbapi": "bun run dbapi/server.ts"
+    "dbapi": "bun run dbapi/server.ts",
+    "pinterest": "bun run pinterest/cli.ts"
   },
   "devDependencies": {
     "@types/bun": "^1.4.5",

@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readStats } from "../panel/db.ts";
+import { readPinterest, readStats } from "../panel/db.ts";
 import { startPanel } from "../panel/server.ts";
 import { PAGES } from "../panel/pages.ts";
 import { chooseGrid } from "../panel/public/grid.ts";
@@ -88,11 +88,41 @@ test("panel：scheduler 页面 + 代理 /api/scheduler", async () => {
   }
 });
 
+test("panel：pinterest 页面 + 汇总", async () => {
+  const { file, dir } = tempDb(0, 0);
+  const db = new Database(file);
+  db.exec(`CREATE TABLE pinterest_checks (
+    domain TEXT PRIMARY KEY, url TEXT NOT NULL, has_pin INTEGER, recent_3m INTEGER,
+    latest_pin_at TEXT, found_pins INTEGER NOT NULL DEFAULT 0, recent_pins INTEGER NOT NULL DEFAULT 0,
+    account_url TEXT, status TEXT NOT NULL, reason TEXT, checked_at TEXT NOT NULL
+  );`);
+  db.query(
+    "INSERT INTO pinterest_checks (domain, url, has_pin, recent_3m, latest_pin_at, found_pins, recent_pins, account_url, status, reason, checked_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+  ).run("marymaxim.com", "https://marymaxim.com", 1, 1, "2026-12-07T10:00:00.000Z", 1, 1, "https://www.pinterest.com/craftlover/", "ok", "ok", "2026-12-16T00:00:00.000Z");
+  db.close();
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", remote: null });
+  try {
+    expect(readPinterest(file).has_pin).toBe(1);
+    const base = `http://${server.hostname}:${server.port}`;
+    const page = await fetch(`${base}/pinterest`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('data-page="pinterest"');
+    const data = (await (await fetch(`${base}/api/pinterest`)).json()) as { has_pin: number; recent_3m: number; rows: { domain: string }[] };
+    expect(data.has_pin).toBe(1);
+    expect(data.recent_3m).toBe(1);
+    expect(data.rows[0]?.domain).toBe("marymaxim.com");
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("panel：两页 HTML + /api/stats", async () => {
   const { file, dir } = tempDb(5, 1);
   const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", remote: null });
   try {
     const base = `http://${server.hostname}:${server.port}`;
+    expect(readPinterest(file).total).toBe(0);
     const blender = await fetch(`${base}/blender`);
     expect(blender.status).toBe(200);
     expect(await blender.text()).toContain('data-page="blender"');
