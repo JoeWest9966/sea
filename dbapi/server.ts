@@ -23,6 +23,7 @@ import {
   savePinScan,
   type PinScanInput,
 } from "../pinscan/store.ts";
+import { getSiteRule, listSiteRules } from "../sites/store.ts";
 
 const TEXT_LIMIT = 1500;
 const LIST_LIMIT = 20;
@@ -292,6 +293,41 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
               tools = 0;
             }
             return json({ pages: count("pages"), audits: count("audits"), tools });
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "GET" && pathname === "/api/sites") {
+          const db = openDb(dbFile);
+          try {
+            return json(listSiteRules(db));
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "GET" && pathname.startsWith("/api/sites/")) {
+          const ruleId = decodeURIComponent(pathname.slice("/api/sites/".length));
+          if (!ruleId || ruleId.includes("/")) return json({ error: "规则不存在" }, 404);
+          const url = new URL(req.url);
+          const limit = Number(url.searchParams.get("limit") ?? 60);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+            return json({ error: "limit 必须是 1–200 的整数" }, 422);
+          }
+          const offset = Number(url.searchParams.get("offset") ?? 0);
+          if (!Number.isInteger(offset) || offset < 0) {
+            return json({ error: "offset 必须是非负整数" }, 422);
+          }
+          const db = openDb(dbFile);
+          try {
+            const result = getSiteRule(db, ruleId, {
+              query: url.searchParams.get("q") ?? "",
+              limit,
+              offset,
+            });
+            if (!result) return json({ error: "规则不存在" }, 404);
+            return json(result);
           } finally {
             db.close();
           }

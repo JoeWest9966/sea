@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { readPinscan, readPinterest, readStats } from "./db.ts";
+import { readPinscan, readPinterest, readSiteList, readSitesOverview, readStats } from "./db.ts";
 import { PAGES } from "./pages.ts";
 import { dbPath, loadConfig } from "../blender/config.ts";
 import { loadRemoteDb, type RemoteDb } from "../shared/remote.ts";
@@ -109,6 +109,53 @@ export function startPanel(opts: PanelOptions = {}) {
         if (!remote) return Response.json(readPinscan(dbFile));
         try {
           const res = await fetch(`${remote.url}/api/pinscan/overview`, {
+            headers: { authorization: `Bearer ${remote.token}` },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!res.ok) return Response.json({ error: `远程 dbapi 返回 ${res.status}` }, { status: 502 });
+          return Response.json(await res.json());
+        } catch {
+          return Response.json({ error: "远程 dbapi 不可用" }, { status: 502 });
+        }
+      }
+
+      if (pathname === "/api/sites") {
+        if (!remote) return Response.json(readSitesOverview(dbFile));
+        try {
+          const res = await fetch(`${remote.url}/api/sites`, {
+            headers: { authorization: `Bearer ${remote.token}` },
+            signal: AbortSignal.timeout(10000),
+          });
+          if (!res.ok) return Response.json({ error: `远程 dbapi 返回 ${res.status}` }, { status: 502 });
+          return Response.json(await res.json());
+        } catch {
+          return Response.json({ error: "远程 dbapi 不可用" }, { status: 502 });
+        }
+      }
+
+      if (pathname.startsWith("/api/sites/")) {
+        if (!remote) {
+          const ruleId = decodeURIComponent(pathname.slice("/api/sites/".length));
+          if (!ruleId || ruleId.includes("/")) return Response.json({ error: "规则不存在" }, { status: 404 });
+          const limit = Number(url.searchParams.get("limit") ?? 60);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+            return Response.json({ error: "limit 必须是 1–200 的整数" }, { status: 422 });
+          }
+          const offset = Number(url.searchParams.get("offset") ?? 0);
+          if (!Number.isInteger(offset) || offset < 0) {
+            return Response.json({ error: "offset 必须是非负整数" }, { status: 422 });
+          }
+          const result = readSiteList(dbFile, ruleId, {
+            query: url.searchParams.get("q") ?? "",
+            limit,
+            offset,
+          });
+          if (!result) return Response.json({ error: "规则不存在" }, { status: 404 });
+          return Response.json(result);
+        }
+        try {
+          const target = `${remote.url}/api${pathname.slice("/api".length)}${url.search}`;
+          const res = await fetch(target, {
             headers: { authorization: `Bearer ${remote.token}` },
             signal: AbortSignal.timeout(10000),
           });

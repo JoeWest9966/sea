@@ -10,7 +10,8 @@
 | scheduler（调度） | `scheduler/` | 任务队列 + 并发 worker；按 `scheduler/*.json` 的命令模板启动 blender / auditor |
 | pinscan（站内预筛） | `pinscan/` | `audits` 里 `verdict='1'` 的工具站 → Scrapling 扫首页 → 判断站内有没有 Pinterest 痕迹 → 写 `pin_scans` |
 | pinterest（验证层） | `pinterest/` | `pin_scans` / `audits` 的工具站 → DuckDuckGo `site:pinterest.com <域名>` + 抓 Pin 页 → 写 `pinterest_checks` |
-| panel（前端面板） | `panel/` | 首页方块导航 + `/blender` `/auditor` `/scheduler` `/pinterest` `/pinscan` |
+| sites（站点视图） | `sites/` + `panel/public/sites.html` | 按数据库规则展示站点链接（第一条规则：工具站）；新规则只在 `sites/rules.ts` 加一条；由 panel 出页面、dbapi 出接口 |
+| panel（前端面板） | `panel/` | 首页方块导航 + `/blender` `/auditor` `/sites` `/scheduler` `/pinterest` `/pinscan` |
 
 ## 分离部署（每个模块一条命令，直接复制）
 
@@ -30,7 +31,7 @@ git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && uv 
 # pinterest（验证层；读 audits verdict=1，写 pinterest_checks；不需要 Chromium）
 git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && mkdir -p data && sqlite3 data/sea.db < pinterest/schema.sql && bun run pinterest check --domain marymaxim.com
 
-# panel（前端面板）
+# panel（前端面板；同时提供 /sites 站点视图，sites 本身不需要单独进程）
 git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun run panel
 ```
 
@@ -46,11 +47,11 @@ git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun
 - `SEA_PINSCAN_PROXY`：pinscan 用 Scrapling 抓取时的代理（也可写在 `pinscan/config.json`）
 - `SEA_PINTEREST_PROXY` / `SEA_PINTEREST_PROXY_POOL`：pinterest 请求 DuckDuckGo / Pin 页用的单个代理 / 逗号分隔代理池（鸭子挑战时自动轮换）
 
-## 远程 DB（当前部署：DB + blender 在 999，auditor/scheduler/panel 在本机）
+## 远程 DB（当前部署：DB + blender + auditor 在 999，scheduler/panel 在本机）
 
-- 999 上：`/opt/sea` 跑 blender + dbapi（systemd `sea-dbapi`，端口 `8110`，Bearer token 鉴权），SQLite 在 `/opt/sea/data/sea.db`。
-- 本机：`data/remote.json` 存 `{ "url": "http://152.53.165.119:8110", "token": "..." }`；auditor 扩展与 panel 自动走远程，没有该文件则回退本机 SQLite。
-- scheduler 的 `scheduler/blender.json` 通过 ssh 在 999 上执行 blender；`scheduler/auditor.json` 在本机跑 pi，扩展自动写 999 的 DB。
+- 999 上：`/opt/sea` 跑 blender + auditor（pi + sea-auditor 扩展/技能）+ dbapi（systemd `sea-dbapi`，端口 `8110`，Bearer token 鉴权），SQLite 在 `/opt/sea/data/sea.db`。
+- 本机：`data/remote.json` 存 `{ "url": "http://152.53.165.119:8110", "token": "..." }`；panel / pinscan 自动走远程，没有该文件则回退本机 SQLite。
+- scheduler 的 `scheduler/blender.json` 通过 ssh 在 999 上执行 blender；`scheduler/auditor.json` 也通过 ssh 在 999 上执行 pi（cwd `/opt/sea`、`SEA_DB=/opt/sea/data/sea.db`），扩展直接写 999 本地库。
 
 ## 本机一起跑
 
@@ -113,3 +114,11 @@ bunx tsc --noEmit
 - 取值：`has_pin=1` 有 Pin；`recent_3m=1` 近 3 个月有 Pin；DuckDuckGo 鸭子挑战（HTTP 202/挑战页）、代理/加载/解析失败写 `status='unknown'`，不记为 0。
 - 页面：`/pinterest` 显示已检查 / 有 Pin / 近 3 个月有 Pin / 未知 统计和最近结果。
 - 本机测试常用：`--proxy-pool "http://127.0.0.1:31006,http://127.0.0.1:31009"`；`--max-candidates 3 --timeout-ms 25000` 可在 `pinterest/config.json` 或命令行覆盖。
+
+
+## sites（站点视图）
+
+- 页面：`/sites`。左侧是规则列表，右侧是当前规则的站点卡片（域名直链、类型标签、标题、判定理由、置信度/日期），支持关键词搜索与分页/加载更多。
+- 数据来源：`sites/rules.ts` 的 `SITE_RULES`；每条规则的 `sql` 返回 `url, title, tool_kind, confidence, reason, judged_at, model` 这些列即可，新增规则后页面和 `/api/sites` 自动出现，不用改前端。
+- 第一条规则「工具站」取 `audits` 里 `verdict='1'` 的站点（同 URL 取最新一次，按判定时间倒序）。
+- 接口：dbapi / panel 暴露 `GET /api/sites`（规则+条数）和 `GET /api/sites/<ruleId>?q=&limit=&offset=`（分页查询）；本机无 `data/remote.json` 时读本地 SQLite。

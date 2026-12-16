@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { PinterestOverview, PinterestRow } from "../pinterest/store.ts";
 import type { PinScanOverview, PinScanRow } from "../pinscan/store.ts";
+import { getSiteRule, listSiteRules, type SiteListOptions, type SiteListResult, type SitesOverview } from "../sites/store.ts";
 
 export interface Stats {
   pages: number;
@@ -122,6 +123,34 @@ export function readPinscan(dbFile: string, limit = 50): PinScanOverview {
     };
   } catch {
     return EMPTY_PINSCAN;
+  } finally {
+    db.close();
+  }
+}
+
+const EMPTY_SITES: SitesOverview = { rules: [] };
+
+/** 只读面板的站点规则汇总；库/表不存在时返回空规则列表。 */
+export function readSitesOverview(dbFile: string): SitesOverview {
+  if (!existsSync(dbFile)) return EMPTY_SITES;
+  const db = new Database(dbFile, { readonly: true });
+  try {
+    return listSiteRules(db);
+  } catch {
+    return EMPTY_SITES;
+  } finally {
+    db.close();
+  }
+}
+
+/** 只读面板按规则查站点；库不存在或规则不存在返回 null。 */
+export function readSiteList(dbFile: string, ruleId: string, opts: SiteListOptions = {}): SiteListResult | null {
+  if (!existsSync(dbFile)) return null;
+  const db = new Database(dbFile, { readonly: true });
+  try {
+    return getSiteRule(db, ruleId, opts);
+  } catch {
+    return null;
   } finally {
     db.close();
   }

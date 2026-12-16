@@ -1,4 +1,4 @@
-export type StatKey = "pages" | "audits";
+export type StatKey = "pages" | "audits" | "tools";
 
 export interface PanelPage {
   /** 路由路径，同时是首页方块链接 */
@@ -17,6 +17,7 @@ export interface PanelPage {
 export const PAGES: PanelPage[] = [
   { path: "/blender", file: "blender.html", name: "blender", desc: "采集层", statKey: "pages" },
   { path: "/auditor", file: "auditor.html", name: "auditor", desc: "判定层", statKey: "audits" },
+  { path: "/sites", file: "sites.html", name: "sites", desc: "按规则看站点", statKey: "tools" },
   { path: "/scheduler", file: "scheduler.html", name: "scheduler", desc: "调度" },
   { path: "/pinterest", file: "pinterest.html", name: "pinterest", desc: "验证层" },
   { path: "/pinscan", file: "pinscan.html", name: "pinscan", desc: "站内 Pinterest 预筛" },

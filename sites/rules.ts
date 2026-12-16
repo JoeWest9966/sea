@@ -1,0 +1,51 @@
+/**
+ * 站点视图规则。
+ *
+ * 以后想多看一类站点：在 SITE_RULES 里加一条即可，页面左侧、/api/sites 都会自动出现。
+ * rule.sql 必须返回这些列（不需要的列可以返回 NULL）：
+ *   url, title, tool_kind, confidence, reason, judged_at, model
+ * 其中 tool_kind 显示为卡片右上角标签，title/reason 显示正文，confidence/judged_at 显示底部信息。
+ */
+export interface SiteRule {
+  id: string;
+  name: string;
+  description: string;
+  sql: string;
+}
+
+export const SITE_RULES: SiteRule[] = [
+  {
+    id: "tools",
+    name: "工具站",
+    description: "auditor 判定 verdict=1 的站点，按判定时间倒序；同一 URL 取最新一次 verdict=1 判定。",
+    sql: `
+      WITH ranked AS (
+        SELECT a.*,
+               ROW_NUMBER() OVER (PARTITION BY a.url ORDER BY a.judged_at DESC, a.id DESC) AS rn
+        FROM audits a
+        WHERE a.verdict = '1'
+      )
+      SELECT r.url AS url,
+             p.title AS title,
+             r.tool_kind AS tool_kind,
+             r.confidence AS confidence,
+             r.reason AS reason,
+             r.judged_at AS judged_at,
+             r.model AS model
+      FROM ranked r
+      LEFT JOIN pages p ON p.url = r.url
+      WHERE r.rn = 1
+    `,
+  },
+  // 示例（以后按这个模板加）：
+  // {
+  //   id: "high-confidence-tools",
+  //   name: "高置信工具站",
+  //   description: "置信度 >= 0.8 的工具站",
+  //   sql: `SELECT url, NULL AS title, tool_kind, confidence, reason, judged_at, model
+  //         FROM audits WHERE verdict = '1' AND confidence >= 0.8`,
+  // },
+];
+
+/** 规则 SQL 里允许出现的字段，用于统一包装查询。 */
+export const SITE_COLUMNS = ["url", "title", "tool_kind", "confidence", "reason", "judged_at", "model"] as const;

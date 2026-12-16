@@ -176,3 +176,81 @@ test("panel：pinscan 页面 + 汇总", async () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("panel：sites 页面 + 规则列表 + 搜索", async () => {
+  const { file, dir } = tempDb(0, 0);
+  const db = new Database(file);
+  db.exec(`DROP TABLE audits;`);
+  db.exec(`DROP TABLE pages;
+    CREATE TABLE pages (url TEXT PRIMARY KEY, title TEXT, domain TEXT);`);
+  db.exec(`CREATE TABLE audits (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, fingerprint TEXT, html_hash TEXT,
+    prompt_version TEXT NOT NULL, model TEXT NOT NULL, verdict TEXT NOT NULL,
+    confidence REAL, reason TEXT, tool_kind TEXT, judged_at TEXT NOT NULL
+  );`);
+  db.query(
+    `INSERT INTO pages (url, title, domain) VALUES (?, ?, ?)`,
+  ).run("https://www.bakery-calc.com", "Bakery Calculator", "www.bakery-calc.com");
+  db.query(
+    `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
+     VALUES (?, 'v1', 'm1', '1', 0.91, '烘焙换算工具', 'converter', '2026-12-16T10:00:00.000Z')`,
+  ).run("https://www.bakery-calc.com");
+  db.query(
+    `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
+     VALUES (?, 'v1', 'm1', '1', 0.95, '重复判定应去重', 'converter', '2026-12-16T11:00:00.000Z')`,
+  ).run("https://www.bakery-calc.com");
+  db.query(
+    `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
+     VALUES (?, 'v1', 'm1', '1', 0.7, 'JSON 格式化工具', 'formatter', '2026-12-16T09:00:00.000Z')`,
+  ).run("https://json-tool.io");
+  db.query(
+    `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
+     VALUES (?, 'v1', 'm1', '0', 0.9, '不是工具', 'blog', '2026-12-16T12:00:00.000Z')`,
+  ).run("https://blog.example.com");
+  db.close();
+
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", remote: null });
+  try {
+    const base = `http://${server.hostname}:${server.port}`;
+    const page = await fetch(`${base}/sites`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('data-page="sites"');
+
+    const overview = (await (await fetch(`${base}/api/sites`)).json()) as {
+      rules: { id: string; name: string; count: number }[];
+    };
+    expect(overview.rules[0]?.id).toBe("tools");
+    expect(overview.rules[0]?.count).toBe(2);
+
+    const all = (await (await fetch(`${base}/api/sites/tools`)).json()) as {
+      total: number;
+      matched: number;
+      items: { url: string; domain: string; tool_kind: string | null; confidence: number | null; reason: string | null }[];
+    };
+    expect(all.total).toBe(2);
+    expect(all.items[0]?.domain).toBe("bakery-calc.com");
+    expect(all.items[0]?.reason).toBe("重复判定应去重");
+    expect(all.items[1]?.url).toBe("https://json-tool.io");
+
+    const searched = (await (await fetch(`${base}/api/sites/tools?q=json`)).json()) as {
+      total: number;
+      matched: number;
+      items: { domain: string }[];
+    };
+    expect(searched.total).toBe(2);
+    expect(searched.matched).toBe(1);
+    expect(searched.items[0]?.domain).toBe("json-tool.io");
+
+    const paged = (await (await fetch(`${base}/api/sites/tools?limit=1&offset=1`)).json()) as {
+      items: { domain: string }[];
+    };
+    expect(paged.items.length).toBe(1);
+    expect(paged.items[0]?.domain).toBe("json-tool.io");
+
+    expect((await fetch(`${base}/api/sites/nope`)).status).toBe(404);
+    expect((await fetch(`${base}/api/sites/tools?limit=0`)).status).toBe(422);
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

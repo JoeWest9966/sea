@@ -163,6 +163,7 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       verdict: "1",
       confidence: 0.9,
       reason: "ok",
+      tool_kind: "calculator",
     });
     expect(closeLease.status).toBe(200);
     const claim5 = (await (
@@ -222,6 +223,21 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       await fetch(`${base}/api/pinterest/tools?limit=5&force=1`, { headers: { authorization: "Bearer secret" } })
     ).json()) as { tools: { domain: string }[] };
     expect(ptoolsForce.tools.some((t) => t.domain === "a.com")).toBe(true);
+    // sites 规则视图：汇总 + 工具站列表 + 搜索 + 不存在规则
+    const sites = (await (
+      await fetch(`${base}/api/sites`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { rules: { id: string; count: number }[] };
+    expect(sites.rules[0]?.id).toBe("tools");
+    expect(sites.rules[0]?.count).toBe(1);
+    const sitesTool = (await (
+      await fetch(`${base}/api/sites/tools?q=calculator`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { total: number; matched: number; items: { url: string; domain: string; tool_kind: string }[] };
+    expect(sitesTool.total).toBe(1);
+    expect(sitesTool.matched).toBe(1);
+    expect(sitesTool.items[0]?.url).toBe("https://a.com");
+    expect(sitesTool.items[0]?.tool_kind).toBe("calculator");
+    expect((await fetch(`${base}/api/sites/nope`, { headers: { authorization: "Bearer secret" } })).status).toBe(404);
+
     // pinscan 站点侧预筛：工具站队列 / 保存结果 / 汇总
     const stoolsBefore = (await (
       await fetch(`${base}/api/pinscan/tools?limit=5`, { headers: { authorization: "Bearer secret" } })

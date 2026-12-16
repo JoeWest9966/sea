@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>sea · sites</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body data-page="sites">
+  <header class="bar">
+    <a class="bar__brand" href="/">sea</a>
+    <span class="bar__sep">/</span>
+    <span class="bar__section">sites</span>
+    <span class="bar__spacer"></span>
+    <a class="bar__nav" href="/">首页</a>
+    <a class="bar__nav" href="/auditor">auditor</a>
+    <a class="bar__nav" href="/pinterest">pinterest</a>
+    <a class="bar__nav" href="/pinscan">pinscan</a>
+  </header>
+
+  <main class="page page--wide sites-page">
+    <div class="sites-head">
+      <div>
+        <h1>站点</h1>
+        <p class="muted">按数据库规则查看站点链接；每条规则对应左侧一组站点，新规则会自动出现在这里。</p>
+      </div>
+    </div>
+
+    <div class="sites-layout">
+      <aside class="card sites-nav">
+        <h2>规则</h2>
+        <nav id="sites-rules" class="sites-rules" aria-label="站点规则"></nav>
+      </aside>
+
+      <section class="sites-content">
+        <div class="card sites-toolbar">
+          <div class="sites-title-row">
+            <h2 id="site-rule-name">…</h2>
+            <span id="site-rule-count" class="tag">—</span>
+            <span id="site-search-count" class="muted"></span>
+          </div>
+          <p id="site-rule-desc" class="muted sites-toolbar__desc"></p>
+          <div class="sites-search">
+            <input id="site-search" type="search" placeholder="搜索域名 / 标题 / 类型 / 理由…" autocomplete="off">
+            <button id="site-refresh" class="btn" type="button">刷新</button>
+          </div>
+        </div>
+
+        <div id="site-list" class="site-grid">加载中…</div>
+        <div class="site-more">
+          <button id="site-more-btn" class="btn" type="button" hidden>加载更多</button>
+          <span id="site-end" class="muted"></span>
+        </div>
+      </section>
+    </div>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>
