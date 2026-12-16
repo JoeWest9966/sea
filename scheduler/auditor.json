@@ -1,0 +1,3 @@
+{
+  "command": "cd /var/项目/sea && env -u PI_SESSION_FILE -u PI_SESSION_ID -u PI_CODING_AGENT -u PI_REASONING_LEVEL pi -p --provider wb2api --model cn:hy4flash-free --thinking high --no-session -n sea-auditor -ns --skill '/opt/Nous-Library/Skill/嵌入项目工具/嵌入sea/sea-auditor' -ne -e /opt/piforme-library/extensions/sea-auditor --tools read,audit_next,audit_close --no-mcp -nc '用 sea-auditor 技能判定这个域名：{domain}'"
+}

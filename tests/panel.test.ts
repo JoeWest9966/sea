@@ -1,0 +1,102 @@
+import { test, expect } from "bun:test";
+import { Database } from "bun:sqlite";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { readStats } from "../panel/db.ts";
+import { startPanel } from "../panel/server.ts";
+import { PAGES } from "../panel/pages.ts";
+import { chooseGrid } from "../panel/public/grid.ts";
+
+function tempDb(pages: number, audits: number): { file: string; dir: string } {
+  const dir = mkdtempSync(join(tmpdir(), "sea-panel-"));
+  const file = join(dir, "sea.db");
+  const db = new Database(file, { create: true });
+  db.exec("CREATE TABLE pages (url TEXT PRIMARY KEY); CREATE TABLE audits (id INTEGER PRIMARY KEY);");
+  for (let i = 0; i < pages; i++) db.query("INSERT INTO pages (url) VALUES (?)").run(`https://p${i}.com`);
+  for (let i = 0; i < audits; i++) db.query("INSERT INTO audits (id) VALUES (?)").run(i + 1);
+  db.close();
+  return { file, dir };
+}
+
+test("panel：readStats 数 pages / audits 行数", () => {
+  const { file, dir } = tempDb(3, 2);
+  try {
+    expect(readStats(file)).toEqual({ pages: 3, audits: 2 });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("panel：缺库或缺表返回 0", () => {
+  expect(readStats("/tmp/sea-panel-no-such.db")).toEqual({ pages: 0, audits: 0 });
+});
+
+test("panel：首页方块按 PAGES 清单自动生成", async () => {
+  const { file, dir } = tempDb(0, 0);
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1" });
+  try {
+    const base = `http://${server.hostname}:${server.port}`;
+    const home = await (await fetch(`${base}/`)).text();
+    expect(home).toContain(`${PAGES.length} 个页面`);
+    for (const p of PAGES) expect(home).toContain(`href="${p.path}"`);
+    expect(home).toContain("data-stat=\"pages\"");
+    expect(home).toContain("data-stat=\"audits\"");
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("panel：格子列行自动排布（每块尽量方）", () => {
+  expect(chooseGrid(2, 1600, 800)?.cols).toBe(2);
+  expect(chooseGrid(2, 800, 1200)?.cols).toBe(1);
+  expect(chooseGrid(4, 1600, 800)?.cols).toBe(2);
+  expect(chooseGrid(0, 100, 100)).toBeNull();
+});
+
+test("panel：scheduler 页面 + 代理 /api/scheduler", async () => {
+  const fake = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch(req) {
+      const { pathname } = new URL(req.url);
+      if (pathname === "/api/status") return Response.json({ concurrency: 2, counts: { queued: 0, running: 0, done: 0, failed: 0 }, running: 0, active: false, jobs: [] });
+      return new Response("nope", { status: 404 });
+    },
+  });
+  const { file, dir } = tempDb(0, 0);
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", schedulerUrl: `http://127.0.0.1:${fake.port}` });
+  try {
+    const base = `http://${server.hostname}:${server.port}`;
+    const page = await fetch(`${base}/scheduler`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('data-page="scheduler"');
+    const proxied = await fetch(`${base}/api/scheduler/status`);
+    expect(proxied.status).toBe(200);
+    expect(((await proxied.json()) as { concurrency: number }).concurrency).toBe(2);
+  } finally {
+    server.stop(true);
+    fake.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("panel：两页 HTML + /api/stats", async () => {
+  const { file, dir } = tempDb(5, 1);
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1" });
+  try {
+    const base = `http://${server.hostname}:${server.port}`;
+    const blender = await fetch(`${base}/blender`);
+    expect(blender.status).toBe(200);
+    expect(await blender.text()).toContain('data-page="blender"');
+    const auditor = await fetch(`${base}/auditor`);
+    expect(auditor.status).toBe(200);
+    expect(await auditor.text()).toContain('data-page="auditor"');
+    expect(await (await fetch(`${base}/api/stats`)).json()).toEqual({ pages: 5, audits: 1 });
+    expect((await fetch(`${base}/`)).status).toBe(200);
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

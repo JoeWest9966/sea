@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>sea</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body class="home">
+  <header class="bar">
+    <a class="bar__brand" href="/">sea</a>
+    <span class="bar__sep">/</span>
+    <span class="bar__section">首页</span>
+    <span class="bar__spacer"></span>
+    <span class="bar__status">{{count}} 个页面</span>
+  </header>
+
+  <main class="screens" aria-label="面板导航">
+{{tiles}}
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,161 @@
+import { test, expect } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Scheduler } from "../scheduler/runner.ts";
+import { startSchedulerServer } from "../scheduler/server.ts";
+import { loadCommand, saveCommand } from "../scheduler/config.ts";
+
+function tmp(): { dir: string; db: string } {
+  const dir = mkdtempSync(join(tmpdir(), "sea-sched-"));
+  return { dir, db: join(dir, "scheduler.db") };
+}
+
+async function waitFor(fn: () => boolean, ms = 5000): Promise<void> {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    if (fn()) return;
+    await Bun.sleep(20);
+  }
+  throw new Error("waitFor timeout");
+}
+
+test("scheduler：按并发跑任务并落状态", async () => {
+  const { dir, db } = tmp();
+  const s = new Scheduler({
+    dbPath: db,
+    commandFor: async () => "echo {domain}",
+    cwd: dir,
+  });
+  try {
+    s.setConcurrency(2);
+    const ids = s.enqueue("blender", ["a.com", "b.com", "c.com"]);
+    expect(ids).toHaveLength(3);
+    await waitFor(() => s.getStatus().counts.done === 3);
+    const status = s.getStatus();
+    expect(status.counts).toEqual({ queued: 0, running: 0, done: 3, failed: 0 });
+    expect(status.jobs[0]?.output).toContain("c.com");
+    expect(status.active).toBe(false);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：失败命令记录 exit_code 和错误", async () => {
+  const { dir, db } = tmp();
+  const s = new Scheduler({
+    dbPath: db,
+    commandFor: async () => "echo boom >&2; exit 3",
+    cwd: dir,
+  });
+  try {
+    s.enqueue("auditor", ["x.com"]);
+    await waitFor(() => s.getStatus().counts.failed === 1);
+    const job = s.getStatus().jobs[0]!;
+    expect(job.status).toBe("failed");
+    expect(job.exit_code).toBe(3);
+    expect(job.error).toContain("boom");
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：并发数持久化 + 校验非法域名", async () => {
+  const { dir, db } = tmp();
+  const s = new Scheduler({ dbPath: db, commandFor: async () => "true", cwd: dir });
+  try {
+    s.setConcurrency(5);
+    expect(s.getStatus().concurrency).toBe(5);
+    expect(() => s.enqueue("blender", ["bad domain; rm -rf /"])).toThrow(/非法域名/);
+    expect(() => s.enqueue("blender", [])).toThrow(/没有域名/);
+  } finally {
+    s.close();
+  }
+  const s2 = new Scheduler({ dbPath: db, commandFor: async () => "true", cwd: dir });
+  try {
+    expect(s2.getStatus().concurrency).toBe(5);
+  } finally {
+    s2.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：停止清空排队并杀掉运行中任务", async () => {
+  const { dir, db } = tmp();
+  const s = new Scheduler({ dbPath: db, commandFor: async () => "sleep 5", cwd: dir });
+  try {
+    s.setConcurrency(1);
+    s.enqueue("blender", ["a.com", "b.com"]);
+    await waitFor(() => s.getStatus().counts.running === 1);
+    s.stop();
+    const status = s.getStatus();
+    expect(status.counts.running).toBe(0);
+    expect(status.counts.queued).toBe(0);
+    expect(status.counts.failed).toBe(1);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：HTTP API 状态 / 入队 / 并发 / 停止 / 命令读写", async () => {
+  const originalBlender = await loadCommand("blender");
+  const { dir, db } = tmp();
+  const { server, scheduler } = startSchedulerServer({
+    dbPath: db,
+    port: 0,
+    hostname: "127.0.0.1",
+    commandFor: async () => "echo {domain}",
+    cwd: dir,
+  });
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const post = (p: string, body: unknown) =>
+      fetch(`${base}${p}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+
+    expect((await post("/api/concurrency", { concurrency: 3 })).status).toBe(200);
+    const enq = await post("/api/jobs", { kind: "blender", domains: ["a.com"] });
+    expect(enq.status).toBe(200);
+    await waitFor(() => scheduler.getStatus().counts.done === 1);
+    const status = (await (await fetch(`${base}/api/status`)).json()) as { concurrency: number; counts: { done: number } };
+    expect(status.concurrency).toBe(3);
+    expect(status.counts.done).toBe(1);
+
+    const bad = await post("/api/jobs", { kind: "blender", domains: ["bad domain"] });
+    expect(bad.status).toBe(422);
+
+    const cmds = (await (await fetch(`${base}/api/commands`)).json()) as { blender: string; auditor: string };
+    expect(cmds.blender).toContain("{domain}");
+    expect(cmds.auditor).toContain("sea-auditor");
+
+    const put = await fetch(`${base}/api/commands/blender`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ command: "echo {domain}" }),
+    });
+    expect(put.status).toBe(200);
+    const noPlaceholder = await fetch(`${base}/api/commands/blender`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ command: "echo hi" }),
+    });
+    expect(noPlaceholder.status).toBe(422);
+  } finally {
+    await saveCommand("blender", originalBlender);
+    server.stop(true);
+    scheduler.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：命令配置文件可读写", async () => {
+  const original = await loadCommand("blender");
+  try {
+    await saveCommand("blender", "echo {domain}");
+    expect(await loadCommand("blender")).toBe("echo {domain}");
+  } finally {
+    await saveCommand("blender", original);
+  }
+});

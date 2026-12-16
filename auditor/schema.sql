@@ -1,0 +1,25 @@
+-- auditor 判定层的唯一写入点：audits
+-- 只存判定结果 + 可追溯信息，不存 prompt 全文/证据（证据在 pages，可用 url 回查）。
+-- 唯一键 = 输入签名 + prompt_version + model：三者都没变就不重判；
+-- 签名变了（新指纹）→ 插新行，旧行保留，形成判定历史。
+
+CREATE TABLE IF NOT EXISTS audits (
+  id             INTEGER PRIMARY KEY AUTOINCREMENT,
+  url            TEXT NOT NULL,             -- 对应 pages.url
+  fingerprint    TEXT,                      -- pages.fingerprint（优先签名）
+  html_hash      TEXT,                      -- pages.html_hash（无指纹时的签名）
+  prompt_version TEXT NOT NULL,
+  model          TEXT NOT NULL,             -- 判定用的模型标识，例如 cn:deepseek-v4.1-flash
+  verdict        TEXT NOT NULL CHECK (verdict IN ('0', '1', 'unknown')),
+  confidence     REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
+  reason         TEXT,                      -- 一句话理由（人工抽检 + 调 prompt）
+  tool_kind      TEXT,                      -- calculator / converter / generator / quiz / chart / ...
+  judged_at      TEXT NOT NULL              -- ISO8601 UTC
+);
+
+-- SQLite 里 NULL 彼此不相等，签名用 COALESCE 兜底，保证唯一约束真的生效。
+CREATE UNIQUE INDEX IF NOT EXISTS ux_audits_sig
+  ON audits (url, COALESCE(fingerprint, html_hash, ''), prompt_version, model);
+
+CREATE INDEX IF NOT EXISTS idx_audits_verdict ON audits (verdict);
+CREATE INDEX IF NOT EXISTS idx_audits_url ON audits (url);

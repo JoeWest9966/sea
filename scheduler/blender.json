@@ -1,0 +1,3 @@
+{
+  "command": "bun run blender/cli.ts capture {domain}"
+}

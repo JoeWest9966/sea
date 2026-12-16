@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>sea · scheduler</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body data-page="scheduler">
+  <header class="bar">
+    <a class="bar__brand" href="/">sea</a>
+    <span class="bar__sep">/</span>
+    <span class="bar__section">scheduler</span>
+    <span class="bar__spacer"></span>
+    <a class="bar__nav" href="/">首页</a>
+    <a class="bar__nav" href="/blender">blender</a>
+    <a class="bar__nav" href="/auditor">auditor</a>
+  </header>
+
+  <main class="page page--wide">
+    <section class="card">
+      <div class="row">
+        <label class="field">
+          <span>并发数</span>
+          <input id="concurrency" type="number" min="1" max="32" step="1" value="2">
+        </label>
+        <button id="save-concurrency" class="btn">保存并发</button>
+        <button id="stop" class="btn btn--danger">停止</button>
+        <span id="status-line" class="status-line">连接中…</span>
+      </div>
+
+      <div class="row row--top">
+        <label class="field">
+          <span>任务类型</span>
+          <select id="kind">
+            <option value="blender">blender capture</option>
+            <option value="auditor">auditor 判定</option>
+          </select>
+        </label>
+        <label class="field field--grow">
+          <span>域名（每行一个）</span>
+          <textarea id="domains" rows="4" placeholder="akerun.com&#10;whatstheid.com"></textarea>
+        </label>
+        <button id="start" class="btn btn--primary">启动</button>
+      </div>
+      <p id="msg" class="msg" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>任务队列</h2>
+      <table class="jobs">
+        <thead>
+          <tr><th>#</th><th>类型</th><th>域名</th><th>状态</th><th>耗时</th><th>错误</th></tr>
+        </thead>
+        <tbody id="jobs-body">
+          <tr><td colspan="6" class="muted">—</td></tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section class="card">
+      <h2>启动命令（可编辑）</h2>
+      <p class="muted">命令里的 <code>{domain}</code> 会替换成域名，用 bash 执行。</p>
+      <label class="field field--grow">
+        <span>blender</span>
+        <textarea id="cmd-blender" rows="2" spellcheck="false"></textarea>
+      </label>
+      <button class="btn" data-save-cmd="blender">保存 blender 命令</button>
+
+      <label class="field field--grow">
+        <span>auditor</span>
+        <textarea id="cmd-auditor" rows="4" spellcheck="false"></textarea>
+      </label>
+      <button class="btn" data-save-cmd="auditor">保存 auditor 命令</button>
+    </section>
+  </main>
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

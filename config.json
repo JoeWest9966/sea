@@ -1,0 +1,10 @@
+{
+  "db": "data/sea.db",
+  "python": ".venv/bin/python",
+  "processTimeoutMs": 30000,
+  "extract": {
+    "timeoutSec": 15,
+    "maxBytes": 10000000,
+    "maxTextChars": 200000
+  }
+}

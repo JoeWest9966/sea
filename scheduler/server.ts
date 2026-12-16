@@ -1,0 +1,90 @@
+import { join } from "node:path";
+import { isKind, loadCommand, saveCommand, type Kind } from "./config.ts";
+import { Scheduler } from "./runner.ts";
+
+export interface SchedulerServerOptions {
+  dbPath?: string;
+  port?: number;
+  hostname?: string;
+  commandFor?: (kind: Kind) => Promise<string>;
+  cwd?: string;
+}
+
+function json(data: unknown, status = 200): Response {
+  return Response.json(data, { status });
+}
+
+export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
+  const dbPath = opts.dbPath ?? process.env.SEA_SCHEDULER_DB ?? join(import.meta.dir, "../data/scheduler.db");
+  const hostname = opts.hostname ?? "0.0.0.0";
+  const port = opts.port ?? Number(process.env.SEA_SCHEDULER_PORT ?? 8101);
+  const scheduler = new Scheduler({
+    dbPath,
+    commandFor: opts.commandFor,
+    cwd: opts.cwd,
+  });
+
+  const server = Bun.serve({
+    hostname,
+    port,
+    async fetch(req) {
+      const { pathname } = new URL(req.url);
+      try {
+        if (req.method === "GET" && pathname === "/api/status") {
+          return json(scheduler.getStatus());
+        }
+        if (req.method === "POST" && pathname === "/api/jobs") {
+          const body = (await req.json()) as { kind?: unknown; domains?: unknown; domain?: unknown };
+          const kind = body.kind;
+          if (!isKind(kind)) return json({ error: "kind 必须是 blender 或 auditor" }, 422);
+          let domains: string[];
+          if (Array.isArray(body.domains)) domains = body.domains.map(String);
+          else if (typeof body.domain === "string") domains = [body.domain];
+          else if (typeof body.domains === "string") domains = body.domains.split(/\r?\n/);
+          else return json({ error: "缺少 domains" }, 422);
+          const ids = scheduler.enqueue(kind, domains);
+          return json({ ok: true, ids, status: scheduler.getStatus() });
+        }
+        if (req.method === "POST" && pathname === "/api/concurrency") {
+          const body = (await req.json()) as { concurrency?: unknown };
+          const n = Number(body.concurrency);
+          const concurrency = scheduler.setConcurrency(n);
+          return json({ ok: true, concurrency });
+        }
+        if (req.method === "POST" && pathname === "/api/stop") {
+          scheduler.stop();
+          return json({ ok: true, status: scheduler.getStatus() });
+        }
+        if (req.method === "GET" && pathname === "/api/commands") {
+          return json({
+            blender: await loadCommand("blender"),
+            auditor: await loadCommand("auditor"),
+          });
+        }
+        if (req.method === "PUT" && pathname.startsWith("/api/commands/")) {
+          const kind = pathname.slice("/api/commands/".length);
+          if (!isKind(kind)) return json({ error: "未知任务类型" }, 422);
+          const body = (await req.json()) as { command?: unknown };
+          if (typeof body.command !== "string" || !body.command.trim()) {
+            return json({ error: "command 不能为空" }, 422);
+          }
+          if (!body.command.includes("{domain}")) {
+            return json({ error: "command 必须包含 {domain} 占位符" }, 422);
+          }
+          await saveCommand(kind, body.command.trim());
+          return json({ ok: true, kind, command: body.command.trim() });
+        }
+        return json({ error: "not found" }, 404);
+      } catch (err) {
+        return json({ error: err instanceof Error ? err.message : String(err) }, 422);
+      }
+    },
+  });
+
+  return { server, scheduler };
+}
+
+if (import.meta.main) {
+  const { server } = startSchedulerServer();
+  console.log(`sea scheduler: http://${server.hostname}:${server.port}/`);
+}
