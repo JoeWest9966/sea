@@ -670,3 +670,7 @@ code {
   .pin-row { flex-wrap: wrap; }
   .pin-row .job-domain { flex-basis: 100%; }
 }
+/* pinscan */
+.scan-row { align-items: center; gap: 12px; }
+.scan-row .job-domain { flex: 0 0 220px; }
+.scan-row .reason { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: var(--fs-xs); color: var(--fg-2); }

@@ -222,6 +222,60 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       await fetch(`${base}/api/pinterest/tools?limit=5&force=1`, { headers: { authorization: "Bearer secret" } })
     ).json()) as { tools: { domain: string }[] };
     expect(ptoolsForce.tools.some((t) => t.domain === "a.com")).toBe(true);
+    // pinscan 站点侧预筛：工具站队列 / 保存结果 / 汇总
+    const stoolsBefore = (await (
+      await fetch(`${base}/api/pinscan/tools?limit=5`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { tools: { domain: string }[] };
+    expect(stoolsBefore.tools.some((t) => t.domain === "a.com")).toBe(true);
+    const scanBad1 = await post("/api/pinscan/save", {
+      domain: "a.com",
+      url: "https://a.com",
+      status: "ok",
+      has_pinterest: null,
+      reason: "x",
+    });
+    expect(scanBad1.status).toBe(422);
+    const scanBad2 = await post("/api/pinscan/save", {
+      domain: "a.com",
+      url: "https://a.com",
+      status: "ok",
+      has_pinterest: 2,
+      reason: "x",
+    });
+    expect(scanBad2.status).toBe(422);
+    const scanBad3 = await post("/api/pinscan/save", {
+      domain: "a.com",
+      url: "https://a.com",
+      status: "unknown",
+      has_pinterest: 0,
+      reason: "x",
+    });
+    expect(scanBad3.status).toBe(422);
+    const scanOk = await post("/api/pinscan/save", {
+      domain: "a.com",
+      url: "https://a.com",
+      status: "ok",
+      has_pinterest: 1,
+      reason: "发现 Pinterest 相关线索",
+      checked_at: "2026-12-16T00:00:00.000Z",
+    });
+    expect(scanOk.status).toBe(200);
+    const scanOverview = (await (
+      await fetch(`${base}/api/pinscan/overview`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { total: number; has_pinterest: number; no_pinterest: number; unknown: number; rows: { domain: string }[] };
+    expect(scanOverview.total).toBe(1);
+    expect(scanOverview.has_pinterest).toBe(1);
+    expect(scanOverview.no_pinterest).toBe(0);
+    expect(scanOverview.unknown).toBe(0);
+    expect(scanOverview.rows[0]?.domain).toBe("a.com");
+    const stoolsAfter = (await (
+      await fetch(`${base}/api/pinscan/tools?limit=5`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { tools: { domain: string }[] };
+    expect(stoolsAfter.tools.some((t) => t.domain === "a.com")).toBe(false);
+    const stoolsForce = (await (
+      await fetch(`${base}/api/pinscan/tools?limit=5&force=1`, { headers: { authorization: "Bearer secret" } })
+    ).json()) as { tools: { domain: string }[] };
+    expect(stoolsForce.tools.some((t) => t.domain === "a.com")).toBe(true);
   } finally {
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });

@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readPinterest, readStats } from "../panel/db.ts";
+import { readPinscan, readPinterest, readStats } from "../panel/db.ts";
 import { startPanel } from "../panel/server.ts";
 import { PAGES } from "../panel/pages.ts";
 import { chooseGrid } from "../panel/public/grid.ts";
@@ -133,6 +133,44 @@ test("panel：两页 HTML + /api/stats", async () => {
     expect(auditorHtml).toContain('id="tool-count"');
     expect(await (await fetch(`${base}/api/stats`)).json()).toEqual({ pages: 5, audits: 1, tools: 0 });
     expect((await fetch(`${base}/`)).status).toBe(200);
+  } finally {
+    server.stop(true);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("panel：pinscan 页面 + 汇总", async () => {
+  const { file, dir } = tempDb(0, 0);
+  const db = new Database(file);
+  db.exec(`CREATE TABLE pin_scans (
+    domain TEXT PRIMARY KEY, url TEXT NOT NULL, has_pinterest INTEGER, status TEXT NOT NULL,
+    reason TEXT, checked_at TEXT NOT NULL
+  );`);
+  db.query(
+    "INSERT INTO pin_scans (domain, url, has_pinterest, status, reason, checked_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run("marymaxim.com", "https://marymaxim.com", 1, "ok", "发现 Pinterest 相关线索", "2026-12-16T00:00:00.000Z");
+  db.query(
+    "INSERT INTO pin_scans (domain, url, has_pinterest, status, reason, checked_at) VALUES (?, ?, ?, ?, ?, ?)",
+  ).run("clean.com", "https://clean.com", 0, "ok", "未发现 Pinterest 相关线索", "2026-12-16T00:00:00.000Z");
+  db.close();
+  const server = startPanel({ dbFile: file, port: 0, hostname: "127.0.0.1", remote: null });
+  try {
+    expect(readPinscan(file).has_pinterest).toBe(1);
+    expect(readPinscan(file).no_pinterest).toBe(1);
+    const base = `http://${server.hostname}:${server.port}`;
+    const page = await fetch(`${base}/pinscan`);
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain('data-page="pinscan"');
+    const data = (await (await fetch(`${base}/api/pinscan`)).json()) as {
+      total: number;
+      has_pinterest: number;
+      no_pinterest: number;
+      rows: { domain: string }[];
+    };
+    expect(data.total).toBe(2);
+    expect(data.has_pinterest).toBe(1);
+    expect(data.no_pinterest).toBe(1);
+    expect(data.rows.length).toBe(2);
   } finally {
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });

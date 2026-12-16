@@ -8,8 +8,9 @@
 | dbapi（数据库服务） | `dbapi/` | 部署在存 DB 的机器上，供本机 auditor 扩展 / panel 远程读写 SQLite |
 | auditor（判定层） | `auditor/schema.sql` + piforme 扩展/技能/模板 | 读 `pages` → LLM 判定 → 写 `audits` 表 |
 | scheduler（调度） | `scheduler/` | 任务队列 + 并发 worker；按 `scheduler/*.json` 的命令模板启动 blender / auditor |
-| pinterest（验证层） | `pinterest/` | `audits` 里 `verdict='1'` 的工具站 → DuckDuckGo `site:pinterest.com <域名>` + 抓 Pin 页 → 写 `pinterest_checks` |
-| panel（前端面板） | `panel/` | 首页方块导航 + `/blender` `/auditor` `/scheduler` `/pinterest` |
+| pinscan（站内预筛） | `pinscan/` | `audits` 里 `verdict='1'` 的工具站 → Scrapling 扫首页 → 判断站内有没有 Pinterest 痕迹 → 写 `pin_scans` |
+| pinterest（验证层） | `pinterest/` | `pin_scans` / `audits` 的工具站 → DuckDuckGo `site:pinterest.com <域名>` + 抓 Pin 页 → 写 `pinterest_checks` |
+| panel（前端面板） | `panel/` | 首页方块导航 + `/blender` `/auditor` `/scheduler` `/pinterest` `/pinscan` |
 
 ## 分离部署（每个模块一条命令，直接复制）
 
@@ -22,6 +23,9 @@ git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && mkd
 
 # scheduler（调度模块）
 git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun run scheduler
+
+# pinscan（站内预筛；Scrapling 是 Python 依赖，读 audits verdict=1，写 pin_scans）
+git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && uv sync && mkdir -p data && sqlite3 data/sea.db < pinscan/schema.sql && bun run pinscan scan --domain marymaxim.com
 
 # pinterest（验证层；读 audits verdict=1，写 pinterest_checks；不需要 Chromium）
 git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && mkdir -p data && sqlite3 data/sea.db < pinterest/schema.sql && bun run pinterest check --domain marymaxim.com
@@ -39,6 +43,7 @@ git clone https://github.com/JoeWest9966/sea.git && cd sea && bun install && bun
 - `SEA_SCHEDULER_DB`：调度状态库路径（默认 `data/scheduler.db`）
 - `SEA_DB_URL` / `SEA_DB_TOKEN`：本机访问远程 dbapi（也可写在 `data/remote.json`，格式 `{"url":"http://...","token":"..."}`）
 - `SEA_DBAPI_PORT`：dbapi 端口（默认 `8110`）；token 取 `SEA_DBAPI_TOKEN` 或 `data/dbapi.token`
+- `SEA_PINSCAN_PROXY`：pinscan 用 Scrapling 抓取时的代理（也可写在 `pinscan/config.json`）
 - `SEA_PINTEREST_PROXY` / `SEA_PINTEREST_PROXY_POOL`：pinterest 请求 DuckDuckGo / Pin 页用的单个代理 / 逗号分隔代理池（鸭子挑战时自动轮换）
 
 ## 远程 DB（当前部署：DB + blender 在 999，auditor/scheduler/panel 在本机）
@@ -79,6 +84,21 @@ bunx tsc --noEmit
 ```
 
 注意：blender 测试会设 `SEA_SSRF_PROTECTION=off`；线上默认开启。
+
+## pinscan（站内预筛）
+
+- 依赖：`Scrapling` 作为 Python 依赖写在 `pyproject.toml` / `uv.lock`（和 trafilatura 一样，`uv sync` 安装）；TS 侧只负责编排与落库。
+- 数据表：`pin_scans`（`domain` 主键、`url`、`has_pinterest` 0/1、`status` ok/unknown、`reason`、`checked_at`）；**只存判断结果，不存 HTML / 证据明细 / 链接列表**。
+- 入口：
+  ```bash
+  bun run pinscan scan --domain marymaxim.com
+  bun run pinscan scan --limit 20 --force
+  bun run pinscan scan --domain example.com --dry-run --json
+  ```
+  不给 `--domain` 时从 `audits` 的 `verdict='1'` 工具站取未扫过的（`status=ok` 跳过，`unknown` 允许重试；`--force` 全量重扫）；本机有 `data/remote.json` 时自动走 dbapi。
+- 范围：先只抓每个工具站首页一次（Scrapling `Fetcher`，默认超时 15s，可在 `pinscan/config.json` 调）；工具站多为单页，Pinterest 验证 meta、外链、嵌入组件和 pixel 通常在首页 head/footer。
+- 判据：页面里出现 Pinterest 域名链接/资源（`pinterest.*`、`pinimg.com`）、`p:domain_verify` meta、`data-pin-*` / `pinit.js` / `pin.js`、`pintrk`/`ct.pinterest.com` 等任一痕迹 → `has_pinterest=1`；没有 → `0`；仅正文提到“Pinterest”不算。抓取失败/HTTP 错误/空页面 → `status='unknown'`、`has_pinterest=null`，不记 0。
+- 页面：`/pinscan` 显示已扫描 / 有 Pinterest / 无 Pinterest / 未知 统计和最近结果。
 
 ## pinterest（验证层）
 

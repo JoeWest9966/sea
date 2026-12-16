@@ -10,5 +10,6 @@
     "skipLibCheck": true,
     "types": ["bun-types"]
   },
-  "include": ["blender/**/*.ts", "panel/**/*.ts", "scheduler/**/*.ts", "dbapi/**/*.ts", "pinterest/**/*.ts", "shared/**/*.ts", "tests/**/*.ts"]
+  "include": ["blender/**/*.ts", "panel/**/*.ts", "scheduler/**/*.ts", "dbapi/**/*.ts", "pinterest/**/*.ts",
+    "pinscan/**/*.ts", "shared/**/*.ts", "tests/**/*.ts"]
 }

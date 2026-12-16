@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { PinterestOverview, PinterestRow } from "../pinterest/store.ts";
+import type { PinScanOverview, PinScanRow } from "../pinscan/store.ts";
 
 export interface Stats {
   pages: number;
@@ -73,6 +74,54 @@ export function readPinterest(dbFile: string, limit = 50): PinterestOverview {
     };
   } catch {
     return EMPTY_PINTEREST;
+  } finally {
+    db.close();
+  }
+}
+
+const EMPTY_PINSCAN: PinScanOverview = {
+  total: 0,
+  ok: 0,
+  has_pinterest: 0,
+  no_pinterest: 0,
+  unknown: 0,
+  rows: [],
+};
+
+/** 只读面板的 pin_scans 汇总；表还没建时返回全 0。 */
+export function readPinscan(dbFile: string, limit = 50): PinScanOverview {
+  if (!existsSync(dbFile)) return EMPTY_PINSCAN;
+  const db = new Database(dbFile, { readonly: true });
+  try {
+    const counts = db
+      .query(
+        `SELECT
+           COUNT(*) AS total,
+           COALESCE(SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END), 0) AS ok,
+           COALESCE(SUM(CASE WHEN status = 'ok' AND has_pinterest = 1 THEN 1 ELSE 0 END), 0) AS has_pinterest,
+           COALESCE(SUM(CASE WHEN status = 'ok' AND has_pinterest = 0 THEN 1 ELSE 0 END), 0) AS no_pinterest,
+           COALESCE(SUM(CASE WHEN status = 'unknown' THEN 1 ELSE 0 END), 0) AS unknown
+         FROM pin_scans`,
+      )
+      .get() as Omit<PinScanOverview, "rows"> | null;
+    const rows = db
+      .query(
+        `SELECT domain, url, has_pinterest, status, reason, checked_at
+         FROM pin_scans
+         ORDER BY checked_at DESC, domain ASC
+         LIMIT ?`,
+      )
+      .all(limit) as PinScanRow[];
+    return {
+      total: Number(counts?.total ?? 0),
+      ok: Number(counts?.ok ?? 0),
+      has_pinterest: Number(counts?.has_pinterest ?? 0),
+      no_pinterest: Number(counts?.no_pinterest ?? 0),
+      unknown: Number(counts?.unknown ?? 0),
+      rows,
+    };
+  } catch {
+    return EMPTY_PINSCAN;
   } finally {
     db.close();
   }

@@ -460,6 +460,24 @@ function setupScheduler(): void {
   setInterval(() => void refresh(), 1500);
 }
 
+interface PinScanRow {
+  domain: string;
+  url: string;
+  has_pinterest: number | null;
+  status: "ok" | "unknown";
+  reason: string | null;
+  checked_at: string;
+}
+
+interface PinScanOverview {
+  total: number;
+  ok: number;
+  has_pinterest: number;
+  no_pinterest: number;
+  unknown: number;
+  rows: PinScanRow[];
+}
+
 interface PinterestRow {
   domain: string;
   url: string;
@@ -562,6 +580,72 @@ function setupPinterest(): void {
   setInterval(() => void refresh(), 5000);
 }
 
+function setupPinscan(): void {
+  const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+  const list = $<HTMLDivElement>("scan-list");
+  const summary = $<HTMLSpanElement>("scan-summary");
+
+  function renderRow(row: PinScanRow): HTMLDivElement {
+    const el = document.createElement("div");
+    el.className = "job-line pin-row";
+
+    const domain = document.createElement("span");
+    domain.className = "job-domain";
+    domain.textContent = row.domain;
+    el.append(domain);
+
+    const status = document.createElement("span");
+    if (row.status === "unknown") {
+      status.className = "tag pin-tag--unknown";
+      status.textContent = "未知";
+    } else if (row.has_pinterest === 1) {
+      status.className = "tag pin-tag--yes";
+      status.textContent = "有 Pinterest";
+    } else {
+      status.className = "tag";
+      status.textContent = "无 Pinterest";
+    }
+    el.append(status);
+
+    const reason = document.createElement("span");
+    reason.className = "pin-account";
+    reason.textContent = row.reason ?? "—";
+    el.append(reason);
+
+    const at = document.createElement("span");
+    at.className = "job-dur";
+    at.textContent = row.checked_at ? row.checked_at.slice(0, 10) : "—";
+    el.append(at);
+    return el;
+  }
+
+  async function refresh(): Promise<void> {
+    try {
+      const res = await fetch("/api/pinscan");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = (await res.json()) as PinScanOverview;
+      $<HTMLElement>("scan-total").textContent = String(data.total);
+      $<HTMLElement>("scan-has").textContent = String(data.has_pinterest);
+      $<HTMLElement>("scan-none").textContent = String(data.no_pinterest);
+      $<HTMLElement>("scan-unknown").textContent = String(data.unknown);
+      const rows = data.rows.slice(0, 20);
+      list.replaceChildren();
+      if (rows.length === 0) {
+        list.textContent = "—";
+        summary.textContent = "";
+      } else {
+        for (const row of rows) list.append(renderRow(row));
+        summary.textContent = `显示最近 ${rows.length} 条 / 共 ${data.total} 条`;
+      }
+    } catch (err) {
+      list.textContent = err instanceof Error ? err.message : "加载失败";
+    }
+  }
+
+  void refresh();
+  setInterval(() => void refresh(), 5000);
+}
+
 async function main(): Promise<void> {
   setupHome();
   const page = document.body.dataset.page;
@@ -571,6 +655,10 @@ async function main(): Promise<void> {
   }
   if (page === "pinterest") {
     setupPinterest();
+    return;
+  }
+  if (page === "pinscan") {
+    setupPinscan();
     return;
   }
   await setupCounters();

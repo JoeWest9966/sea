@@ -16,6 +16,13 @@ import {
   savePinterestCheck,
   type PinterestCheckInput,
 } from "../pinterest/store.ts";
+import {
+  ensurePinScanTable,
+  listPinScanTools,
+  readPinScanOverview,
+  savePinScan,
+  type PinScanInput,
+} from "../pinscan/store.ts";
 
 const TEXT_LIMIT = 1500;
 const LIST_LIMIT = 20;
@@ -249,6 +256,7 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
     try {
       ensureLeaseTable(db);
       ensurePinterestTable(db);
+      ensurePinScanTable(db);
     } finally {
       db.close();
     }
@@ -646,6 +654,71 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
           const db = openDb(dbFile);
           try {
             savePinterestCheck(db, input);
+            return json({ ok: true });
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "GET" && pathname === "/api/pinscan/tools") {
+          const url = new URL(req.url);
+          const limit = Number(url.searchParams.get("limit") ?? 20);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 1000) {
+            return json({ error: "limit 必须是 1–1000 的整数" }, 422);
+          }
+          const force = ["1", "true", "yes"].includes((url.searchParams.get("force") ?? "").toLowerCase());
+          const db = openDb(dbFile);
+          try {
+            return json(listPinScanTools(db, limit, force));
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "GET" && pathname === "/api/pinscan/overview") {
+          const url = new URL(req.url);
+          const limit = Number(url.searchParams.get("limit") ?? 50);
+          if (!Number.isInteger(limit) || limit < 1 || limit > 500) {
+            return json({ error: "limit 必须是 1–500 的整数" }, 422);
+          }
+          const db = openDb(dbFile);
+          try {
+            return json(readPinScanOverview(db, limit));
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/pinscan/save") {
+          const body = (await req.json()) as Record<string, unknown>;
+          const domain = String(body.domain ?? "").trim().toLowerCase();
+          if (!domain) return json({ error: "domain 不能为空" }, 422);
+          const url = String(body.url ?? "").trim();
+          if (!url) return json({ error: "url 不能为空" }, 422);
+          const status = body.status;
+          if (status !== "ok" && status !== "unknown") return json({ error: "status 只能是 ok / unknown" }, 422);
+          const hasPinterest =
+            body.has_pinterest === null || body.has_pinterest === undefined ? null : Number(body.has_pinterest);
+          if (hasPinterest !== null && hasPinterest !== 0 && hasPinterest !== 1) {
+            return json({ error: "has_pinterest 只能是 0 / 1 / null" }, 422);
+          }
+          if (status === "ok" && hasPinterest === null) {
+            return json({ error: "status=ok 时 has_pinterest 必须是 0 或 1" }, 422);
+          }
+          if (status === "unknown" && hasPinterest !== null) {
+            return json({ error: "status=unknown 时 has_pinterest 必须是 null" }, 422);
+          }
+          const input: PinScanInput = {
+            domain,
+            url,
+            has_pinterest: hasPinterest,
+            status,
+            reason: String(body.reason ?? "").trim(),
+            checked_at: typeof body.checked_at === "string" && body.checked_at ? body.checked_at : new Date().toISOString(),
+          };
+          const db = openDb(dbFile);
+          try {
+            savePinScan(db, input);
             return json({ ok: true });
           } finally {
             db.close();

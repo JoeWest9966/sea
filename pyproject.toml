@@ -6,6 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
   "trafilatura>=2.4.0",
   "lxml>=5.0",
+  "scrapling[fetchers]>=0.5.4",
 ]
 
 [tool.uv]

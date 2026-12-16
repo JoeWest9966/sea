@@ -19,4 +19,5 @@ export const PAGES: PanelPage[] = [
   { path: "/auditor", file: "auditor.html", name: "auditor", desc: "判定层", statKey: "audits" },
   { path: "/scheduler", file: "scheduler.html", name: "scheduler", desc: "调度" },
   { path: "/pinterest", file: "pinterest.html", name: "pinterest", desc: "验证层" },
+  { path: "/pinscan", file: "pinscan.html", name: "pinscan", desc: "站内 Pinterest 预筛" },
 ];
