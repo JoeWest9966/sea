@@ -11,3 +11,11 @@ CREATE TABLE IF NOT EXISTS pin_scans (
 
 CREATE INDEX IF NOT EXISTS idx_pin_scans_checked ON pin_scans(checked_at);
 CREATE INDEX IF NOT EXISTS idx_pin_scans_status ON pin_scans(status);
+
+-- scheduler 领取待预筛域名时的短期租约，防止并发/重启重复扫描
+CREATE TABLE IF NOT EXISTS pin_scan_leases (
+  domain     TEXT PRIMARY KEY,
+  token      TEXT NOT NULL,
+  expires_at INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);

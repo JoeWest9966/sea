@@ -17,9 +17,11 @@ import {
   type PinterestCheckInput,
 } from "../pinterest/store.ts";
 import {
+  claimPinScanPending,
   ensurePinScanTable,
   listPinScanTools,
   readPinScanOverview,
+  releasePinScanLease,
   savePinScan,
   type PinScanInput,
 } from "../pinscan/store.ts";
@@ -720,6 +722,34 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
           const db = openDb(dbFile);
           try {
             return json(readPinScanOverview(db, limit));
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/pinscan/pending") {
+          const body = (await req.json()) as { count?: unknown };
+          const count = Number(body.count ?? 1);
+          if (!Number.isInteger(count) || count < 1 || count > 10000) {
+            return json({ error: "count 必须是 1–10000 的整数" }, 422);
+          }
+          const db = openDb(dbFile);
+          try {
+            return json(claimPinScanPending(db, count, leaseTtlMs));
+          } finally {
+            db.close();
+          }
+        }
+
+        if (req.method === "POST" && pathname === "/api/pinscan/release") {
+          const body = (await req.json()) as { domain?: unknown; lease_token?: unknown };
+          const domain = String(body.domain ?? "").trim().toLowerCase();
+          const leaseToken = String(body.lease_token ?? "").trim();
+          if (!domain && !leaseToken) return json({ error: "需要 domain 或 lease_token" }, 422);
+          const db = openDb(dbFile);
+          try {
+            const released = releasePinScanLease(db, leaseToken ? { token: leaseToken } : { domain });
+            return json({ ok: true, released });
           } finally {
             db.close();
           }

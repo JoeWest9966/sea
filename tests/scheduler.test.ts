@@ -69,8 +69,10 @@ test("scheduler：并发数持久化 + 校验非法域名", async () => {
   try {
     s.setConcurrency(5);
     s.setAuditorConcurrency(3);
+    s.setPinscanConcurrency(4);
     expect(s.getStatus().concurrency).toBe(5);
     expect(s.getStatus().auditor_concurrency).toBe(3);
+    expect(s.getStatus().pinscan_concurrency).toBe(4);
     expect(() => s.enqueue("blender", ["bad domain; rm -rf /"])).toThrow(/非法域名/);
     expect(() => s.enqueue("blender", [])).toThrow(/没有域名/);
   } finally {
@@ -80,6 +82,7 @@ test("scheduler：并发数持久化 + 校验非法域名", async () => {
   try {
     expect(s2.getStatus().concurrency).toBe(5);
     expect(s2.getStatus().auditor_concurrency).toBe(3);
+    expect(s2.getStatus().pinscan_concurrency).toBe(4);
   } finally {
     s2.close();
     rmSync(dir, { recursive: true, force: true });
@@ -130,9 +133,14 @@ test("scheduler：HTTP API 状态 / 入队 / 并发 / 停止 / 命令读写", as
     const bad = await post("/api/jobs", { kind: "blender", domains: ["bad domain"] });
     expect(bad.status).toBe(422);
 
-    const cmds = (await (await fetch(`${base}/api/commands`)).json()) as { blender: string; auditor: string };
+    const cmds = (await (await fetch(`${base}/api/commands`)).json()) as {
+      blender: string;
+      auditor: string;
+      pinscan: string;
+    };
     expect(cmds.blender).toContain("{domain}");
     expect(cmds.auditor).toContain("sea-auditor");
+    expect(cmds.pinscan).toContain("{domain}");
 
     const put = await fetch(`${base}/api/commands/blender`, {
       method: "PUT",
@@ -452,6 +460,92 @@ test("config：auditor 命令从 piforme 模板同步，断开时回退本地", 
     else process.env.SEA_COMMANDS_DIR = prevDir;
     if (prevApi === undefined) delete process.env.PIFORME_API;
     else process.env.PIFORME_API = prevApi;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：pinscan 待预筛队列并发 + 无限等待新工具站", async () => {
+  const { dir, db } = tmp();
+  const released: string[] = [];
+  let available: string[] = ["s1.com", "s2.com", "s3.com"];
+  let maxRunning = 0;
+  const s = new Scheduler({
+    dbPath: db,
+    commandFor: async () => "echo {domain}",
+    cwd: dir,
+    samplePinPending: async ({ count }) => available.splice(0, count),
+    releasePinPending: async (domain) => {
+      released.push(domain);
+    },
+    pendingPollMs: 20,
+  });
+  try {
+    s.setConcurrency(1);
+    s.setPinscanConcurrency(2);
+    const ids = await s.startPinPending({ limit: 2 });
+    expect(ids).toHaveLength(2);
+    await waitFor(() => s.getStatus().counts.done === 2);
+    expect(s.getStatus().run?.source).toBe("pin_pending");
+    expect(s.getStatus().run?.status).toBe("done");
+    expect(s.getStatus().pin_pending).toBeNull();
+    await waitFor(() => released.length === 2);
+    expect(released.sort()).toEqual(["s1.com", "s2.com"]);
+
+    // 无限模式：先空 → waiting；新工具站出现后自动领取并跑
+    available = [];
+    const first = await s.startPinPending({ limit: null });
+    expect(first).toEqual([]);
+    await waitFor(() => s.getStatus().pin_pending?.waiting === true);
+    available = ["s4.com"];
+    await waitFor(() => s.getStatus().counts.done === 1);
+    expect(s.getStatus().pin_pending?.active).toBe(true);
+    await waitFor(() => released.includes("s4.com"));
+
+    // 继续补一个确认并发上限不越界
+    available = ["s5.com", "s6.com", "s7.com"];
+    await waitFor(() => s.getStatus().jobs.filter((j) => j.kind === "pinscan" && j.status === "running").length <= 2);
+    maxRunning = Math.max(maxRunning, s.getStatus().jobs.filter((j) => j.kind === "pinscan" && j.status === "running").length);
+    expect(maxRunning).toBeLessThanOrEqual(2);
+
+    s.stop();
+    const stopped = s.getStatus();
+    expect(stopped.pin_pending?.active).toBe(false);
+    expect(stopped.counts.running).toBe(0);
+    expect(stopped.counts.queued).toBe(0);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("scheduler：HTTP API pinscan 待预筛来源 + 并发", async () => {
+  const { dir, db } = tmp();
+  const { server, scheduler } = startSchedulerServer({
+    dbPath: db,
+    port: 0,
+    hostname: "127.0.0.1",
+    commandFor: async () => "echo {domain}",
+    samplePinPending: async () => ["a.com"],
+    releasePinPending: async () => {},
+    cwd: dir,
+  });
+  try {
+    const base = `http://127.0.0.1:${server.port}`;
+    const post = (p: string, body: unknown) =>
+      fetch(`${base}${p}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+    const conc = await post("/api/concurrency", { pinscan_concurrency: 3 });
+    expect(conc.status).toBe(200);
+    expect(((await conc.json()) as { pinscan_concurrency: number }).pinscan_concurrency).toBe(3);
+    const ok = await post("/api/jobs", { kind: "pinscan", source: "pin_pending", limit: 1 });
+    expect(ok.status).toBe(200);
+    await waitFor(() => scheduler.getStatus().counts.done === 1);
+    const badKind = await post("/api/jobs", { kind: "blender", source: "pin_pending", limit: 1 });
+    expect(badKind.status).toBe(422);
+    const stop = await post("/api/stop", { kind: "pinscan" });
+    expect(stop.status).toBe(200);
+  } finally {
+    server.stop(true);
+    scheduler.close();
     rmSync(dir, { recursive: true, force: true });
   }
 });

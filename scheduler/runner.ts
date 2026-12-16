@@ -34,6 +34,10 @@ export interface PendingSampleOptions {
   count: number;
 }
 
+export interface PinPendingSampleOptions {
+  count: number;
+}
+
 export interface SchedulerOptions {
   dbPath: string;
   /** 测试可注入；默认读 scheduler/<kind>.json */
@@ -44,6 +48,10 @@ export interface SchedulerOptions {
   samplePending?: (opts: PendingSampleOptions) => Promise<string[]>;
   /** 测试可注入；默认调远程 dbapi 的 /api/audit/release */
   releasePending?: (domain: string) => Promise<void>;
+  /** 测试可注入；默认调远程 dbapi 的 /api/pinscan/pending */
+  samplePinPending?: (opts: PinPendingSampleOptions) => Promise<string[]>;
+  /** 测试可注入；默认调远程 dbapi 的 /api/pinscan/release */
+  releasePinPending?: (domain: string) => Promise<void>;
   /** 待判为空时的轮询间隔（毫秒） */
   pendingPollMs?: number;
   /** 临时网络错误重试的初始/最大退避（毫秒） */
@@ -68,15 +76,25 @@ export interface PendingStatus {
   error: string | null;
 }
 
+export interface PinPendingStatus {
+  active: boolean;
+  limit: number | null;
+  enqueued: number;
+  waiting: boolean;
+  error: string | null;
+}
+
 export interface Status {
   concurrency: number;
   auditor_concurrency: number;
+  pinscan_concurrency: number;
   counts: StatusCounts;
   running: number;
   active: boolean;
   run: Run | null;
   tranco: TrancoStatus | null;
   pending: PendingStatus | null;
+  pin_pending: PinPendingStatus | null;
   jobs: Job[];
 }
 
@@ -199,6 +217,36 @@ async function remoteReleasePending(domain: string): Promise<void> {
   ).catch(() => undefined);
 }
 
+async function remoteSamplePinPending(opts: PinPendingSampleOptions): Promise<string[]> {
+  const remote = loadRemoteDb();
+  if (!remote) throw new Error("未配置远程 dbapi（data/remote.json），无法领取待预筛域名");
+  const data = (await fetchJsonWithRetry(
+    `${remote.url}/api/pinscan/pending`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
+      body: JSON.stringify({ count: opts.count }),
+    },
+    { timeoutMs: 20000, retries: 3, baseMs: 500 },
+  )) as { domains?: unknown; error?: string };
+  if (!Array.isArray(data.domains)) throw new Error(data.error ?? "dbapi 返回的 domains 不合法");
+  return data.domains.map(String);
+}
+
+async function remoteReleasePinPending(domain: string): Promise<void> {
+  const remote = loadRemoteDb();
+  if (!remote) return;
+  await fetchJsonWithRetry(
+    `${remote.url}/api/pinscan/release`,
+    {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
+      body: JSON.stringify({ domain }),
+    },
+    { timeoutMs: 5000, retries: 2, baseMs: 300 },
+  ).catch(() => undefined);
+}
+
 interface TrancoState {
   active: boolean;
   excludeTop: number;
@@ -235,15 +283,20 @@ export class Scheduler {
   private sampleTranco: (opts: TrancoSampleOptions) => Promise<string[]>;
   private samplePending: (opts: PendingSampleOptions) => Promise<string[]>;
   private releasePending: (domain: string) => Promise<void>;
+  private samplePinPending: (opts: PinPendingSampleOptions) => Promise<string[]>;
+  private releasePinPending: (domain: string) => Promise<void>;
   private pendingPollMs: number;
   private retryBaseMs: number;
   private retryMaxMs: number;
   private cwd: string;
   private concurrency: number;
   private auditorConcurrency: number;
+  private pinscanConcurrency: number;
   private tranco: TrancoState | null = null;
   private pending: PendingState | null = null;
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
+  private pinPending: PendingState | null = null;
+  private pinPendingTimer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
 
   constructor(opts: SchedulerOptions) {
@@ -252,12 +305,15 @@ export class Scheduler {
     this.sampleTranco = opts.sampleTranco ?? remoteSampleTranco;
     this.samplePending = opts.samplePending ?? remoteSamplePending;
     this.releasePending = opts.releasePending ?? remoteReleasePending;
+    this.samplePinPending = opts.samplePinPending ?? remoteSamplePinPending;
+    this.releasePinPending = opts.releasePinPending ?? remoteReleasePinPending;
     this.pendingPollMs = opts.pendingPollMs ?? 2000;
     this.retryBaseMs = opts.retryBaseMs ?? 1000;
     this.retryMaxMs = opts.retryMaxMs ?? 30000;
     this.cwd = opts.cwd ?? ROOT;
     this.concurrency = this.readConcurrency("concurrency", 2);
     this.auditorConcurrency = this.readConcurrency("auditor_concurrency", 2);
+    this.pinscanConcurrency = this.readConcurrency("pinscan_concurrency", 2);
 
     // 上次进程退出时没跑完的任务标记失败
     this.db
@@ -286,6 +342,14 @@ export class Scheduler {
     setSetting(this.db, "auditor_concurrency", String(this.auditorConcurrency));
     this.pump();
     return this.auditorConcurrency;
+  }
+
+  setPinscanConcurrency(n: number): number {
+    if (!Number.isInteger(n) || n < 1) throw new Error("pinscan 并发数必须是 >= 1 的整数");
+    this.pinscanConcurrency = Math.min(n, 32);
+    setSetting(this.db, "pinscan_concurrency", String(this.pinscanConcurrency));
+    this.pump();
+    return this.pinscanConcurrency;
   }
 
   private inFlight(kind: Kind): number {
@@ -520,6 +584,108 @@ export class Scheduler {
     void this.releasePending(job.domain).catch(() => undefined);
   }
 
+  private releasePinScanJob(job: Job): void {
+    if (job.kind !== "pinscan") return;
+    void this.releasePinPending(job.domain).catch(() => undefined);
+  }
+
+  /** pinscan 待预筛队列：limit=null 表示无限（没待预筛就轮询等待新工具站，直到 stop）。 */
+  async startPinPending(opts: { limit: number | null }): Promise<number[]> {
+    const limit = opts.limit;
+    if (limit !== null && (!Number.isInteger(limit) || limit < 1)) throw new Error("数量必须是 >= 1 的整数，或留空表示无限");
+    if (this.pinPending?.active) throw new Error("已有待预筛无限任务运行中，请先停止");
+
+    if (limit !== null) {
+      if (limit > 10000) throw new Error("单次数量最多 10000");
+      const runId = createRun(this.db, { kind: "pinscan", source: "pin_pending", total: limit, limit });
+      try {
+        const domains = await this.samplePinPending({ count: limit });
+        if (domains.length === 0) {
+          finishRun(this.db, runId, "done");
+          return [];
+        }
+        return this.enqueue("pinscan", domains, runId);
+      } catch (err) {
+        finishRun(this.db, runId, "failed");
+        throw err;
+      }
+    }
+
+    const runId = createRun(this.db, { kind: "pinscan", source: "pin_pending", total: null, limit: null });
+    this.pinPending = {
+      active: true,
+      limit: null,
+      enqueued: 0,
+      waiting: false,
+      fetching: false,
+      error: null,
+      retryTimer: null,
+      retryDelayMs: this.retryBaseMs,
+      runId,
+    };
+    return this.fillPinPending();
+  }
+
+  private schedulePinPendingPoll(): void {
+    if (this.pinPendingTimer || !this.pinPending?.active) return;
+    this.pinPendingTimer = setTimeout(() => {
+      this.pinPendingTimer = null;
+      if (this.pinPending?.active) {
+        this.pinPending.waiting = false;
+        void this.fillPinPending();
+      }
+    }, this.pendingPollMs);
+  }
+
+  private schedulePinPendingRetry(p: PendingState): void {
+    if (!p.active || p.retryTimer || this.closed) return;
+    const delay = p.retryDelayMs;
+    p.retryDelayMs = Math.min(Math.max(p.retryDelayMs * 2, this.retryBaseMs), this.retryMaxMs);
+    p.retryTimer = setTimeout(() => {
+      p.retryTimer = null;
+      if (!this.closed && p.active) {
+        p.waiting = false;
+        void this.fillPinPending();
+      }
+    }, delay);
+  }
+
+  private async fillPinPending(): Promise<number[]> {
+    const p = this.pinPending;
+    if (!p?.active || p.fetching || p.waiting || p.retryTimer) return [];
+    const pending = this.inFlight("pinscan");
+    const target = Math.max(2, this.pinscanConcurrency * 2);
+    if (pending >= target) return [];
+    const batch = target - pending;
+    p.fetching = true;
+    const ids: number[] = [];
+    try {
+      const domains = await this.samplePinPending({ count: batch });
+      if (!p.active) return ids;
+      p.error = null;
+      p.retryDelayMs = this.retryBaseMs;
+      for (const d of domains) {
+        if (!validDomain(d)) continue;
+        const id = insertJob(this.db, "pinscan", d, p.runId);
+        this.queue.push(id);
+        this.queueKinds.set(id, "pinscan");
+        ids.push(id);
+        p.enqueued += 1;
+      }
+      if (domains.length === 0) {
+        p.waiting = true;
+        this.schedulePinPendingPoll();
+      }
+    } catch (err) {
+      p.error = errorMessage(err);
+      this.schedulePinPendingRetry(p);
+    } finally {
+      p.fetching = false;
+      if (!this.closed) this.pumpJobs();
+    }
+    return ids;
+  }
+
   getStatus(): Status {
     const counts = countByStatus(this.db);
     const run = currentRun(this.db);
@@ -541,15 +707,26 @@ export class Scheduler {
           error: this.pending.error,
         }
       : null;
+    const pinPending = this.pinPending
+      ? {
+          active: this.pinPending.active,
+          limit: this.pinPending.limit,
+          enqueued: this.pinPending.enqueued,
+          waiting: this.pinPending.waiting,
+          error: this.pinPending.error,
+        }
+      : null;
     return {
       concurrency: this.concurrency,
       auditor_concurrency: this.auditorConcurrency,
+      pinscan_concurrency: this.pinscanConcurrency,
       counts,
       running: this.running.size,
       active: this.running.size > 0 || this.queue.length > 0,
       run,
       tranco,
       pending,
+      pin_pending: pinPending,
       jobs: listJobs(this.db),
     };
   }
@@ -559,7 +736,12 @@ export class Scheduler {
     if (kind !== undefined && !isKind(kind)) throw new Error(`未知任务类型: ${String(kind)}`);
     const stopBlender = kind === undefined || kind === "blender";
     const stopAuditor = kind === undefined || kind === "auditor";
+    const stopPinscan = kind === undefined || kind === "pinscan";
 
+    if (stopPinscan && this.pinPendingTimer) {
+      clearTimeout(this.pinPendingTimer);
+      this.pinPendingTimer = null;
+    }
     if (stopAuditor && this.pendingTimer) {
       clearTimeout(this.pendingTimer);
       this.pendingTimer = null;
@@ -576,14 +758,23 @@ export class Scheduler {
       this.pending.active = false;
       finishRun(this.db, this.pending.runId, "stopped");
     }
+    if (stopPinscan && this.pinPending) {
+      if (this.pinPending.retryTimer) clearTimeout(this.pinPending.retryTimer);
+      this.pinPending.retryTimer = null;
+      this.pinPending.active = false;
+      finishRun(this.db, this.pinPending.runId, "stopped");
+    }
 
-    // 停止前把要删掉的 auditor 排队任务租约释放
+    // 停止前把要删掉的 auditor / pinscan 排队任务租约释放
     const queued = (
       kind
         ? this.db.query("SELECT id, kind, domain FROM jobs WHERE status = 'queued' AND kind = ?").all(kind)
         : this.db.query("SELECT id, kind, domain FROM jobs WHERE status = 'queued'").all()
     ) as Job[];
-    for (const job of queued) this.releaseAuditor(job);
+    for (const job of queued) {
+      this.releaseAuditor(job);
+      this.releasePinScanJob(job);
+    }
 
     deleteQueuedJobs(this.db, kind);
     if (kind) {
@@ -608,7 +799,10 @@ export class Scheduler {
       const job = getJob(this.db, id);
       this.cancelled.add(id);
       if (proc) proc.kill("SIGTERM");
-      if (job) this.releaseAuditor(job);
+      if (job) {
+        this.releaseAuditor(job);
+        this.releasePinScanJob(job);
+      }
       markFinished(this.db, id, "failed", null, "已停止", null);
       this.running.delete(id);
       this.runningKinds.delete(id);
@@ -618,7 +812,8 @@ export class Scheduler {
     if (run && run.status === "running") {
       const activeInfinite =
         (this.tranco?.active && this.tranco.runId === run.id) ||
-        (this.pending?.active && this.pending.runId === run.id);
+        (this.pending?.active && this.pending.runId === run.id) ||
+        (this.pinPending?.active && this.pinPending.runId === run.id);
       if (!activeInfinite && (kind === undefined || run.kind === kind)) {
         finishRun(this.db, run.id, "stopped");
       }
@@ -638,7 +833,8 @@ export class Scheduler {
     if (!run || run.status !== "running") return;
     const activeInfinite =
       (this.tranco?.active && this.tranco.runId === run.id) ||
-      (this.pending?.active && this.pending.runId === run.id);
+      (this.pending?.active && this.pending.runId === run.id) ||
+      (this.pinPending?.active && this.pinPending.runId === run.id);
     if (activeInfinite) return;
     if (run.queued === 0 && run.running === 0) {
       const latest = getRun(this.db, run.id);
@@ -651,18 +847,23 @@ export class Scheduler {
     if (this.pending?.active && !this.pending.fetching && !this.pending.waiting && !this.pending.retryTimer) {
       void this.fillPending();
     }
+    if (this.pinPending?.active && !this.pinPending.fetching && !this.pinPending.waiting && !this.pinPending.retryTimer) {
+      void this.fillPinPending();
+    }
     this.pumpJobs();
   }
 
   private canRun(kind: Kind): boolean {
-    return this.runningOf(kind) < (kind === "auditor" ? this.auditorConcurrency : this.concurrency);
+    const limit =
+      kind === "auditor" ? this.auditorConcurrency : kind === "pinscan" ? this.pinscanConcurrency : this.concurrency;
+    return this.runningOf(kind) < limit;
   }
 
   private pumpJobs(): void {
     for (;;) {
       let pick = -1;
-      // auditor 优先占自己的槽位，避免被 blender 队列挡住
-      for (const prefer of ["auditor", "blender"] as Kind[]) {
+      // 各类任务各占自己的槽位，避免互相挡住
+      for (const prefer of ["auditor", "pinscan", "blender"] as Kind[]) {
         if (!this.canRun(prefer)) continue;
         const idx = this.queue.findIndex((id) => this.queueKinds.get(id) === prefer);
         if (idx >= 0) {
@@ -706,6 +907,7 @@ export class Scheduler {
       if (this.closed) return;
       markFinished(this.db, job.id, "failed", null, err instanceof Error ? err.message : String(err), null);
       this.releaseAuditor(job);
+      this.releasePinScanJob(job);
       this.maybeFinishRun();
       this.pump();
       return;
@@ -716,6 +918,7 @@ export class Scheduler {
       this.running.delete(job.id);
       this.runningKinds.delete(job.id);
       this.releaseAuditor(job);
+      this.releasePinScanJob(job);
       this.pump();
       return;
     }
@@ -737,6 +940,7 @@ export class Scheduler {
       this.running.delete(job.id);
       this.runningKinds.delete(job.id);
       this.releaseAuditor(job);
+      this.releasePinScanJob(job);
       if (!this.closed) {
         this.maybeFinishRun();
         this.pump();

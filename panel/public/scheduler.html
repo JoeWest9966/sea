@@ -16,6 +16,8 @@
     <a class="bar__nav" href="/">首页</a>
     <a class="bar__nav" href="/blender">blender</a>
     <a class="bar__nav" href="/auditor">auditor</a>
+    <a class="bar__nav" href="/pinterest">pinterest</a>
+    <a class="bar__nav" href="/pinscan">pinscan</a>
   </header>
 
   <main class="page page--wide sched">
@@ -55,6 +57,10 @@
         <label class="field field--inline">
           <span>auditor 并发</span>
           <input id="auditor-concurrency" type="number" min="1" max="32" step="1" value="2">
+        </label>
+        <label class="field field--inline">
+          <span>pinscan 并发</span>
+          <input id="pinscan-concurrency" type="number" min="1" max="32" step="1" value="2">
         </label>
         <button id="save-concurrency" class="btn">保存并发</button>
         <span id="msg" class="msg sched-msg" role="status"></span>
@@ -131,6 +137,39 @@
           <div id="auditor-running-list" class="job-list muted">—</div>
         </div>
       </section>
+
+      <section class="card start-card">
+        <div class="start-card__head">
+          <h2>pinscan 预筛</h2>
+          <span class="tag tag--pinscan">pinscan</span>
+        </div>
+        <p class="muted start-card__desc">从待预筛队列领取（audits verdict=1 且未扫过），或手动指定域名；用 Scrapling 扫工具站首页判断站内有没有 Pinterest。</p>
+        <label class="field">
+          <span>来源</span>
+          <select id="pinscan-source">
+            <option value="pin_pending">待预筛队列（verdict=1 未扫）</option>
+            <option value="list">指定域名</option>
+          </select>
+        </label>
+        <div class="fields-row" id="pinscan-pending-fields">
+          <label class="field">
+            <span>数量（留空或 0 = 无限直到停止）</span>
+            <input id="pinscan-limit" type="number" min="0" step="1" placeholder="留空 = 无限">
+          </label>
+        </div>
+        <label class="field" id="pinscan-domains-field" hidden>
+          <span>域名（每行一个）</span>
+          <textarea id="domains-pinscan" rows="4" placeholder="marymaxim.com&#10;bikecalculator.com"></textarea>
+        </label>
+        <button id="start-pinscan" class="btn btn--primary btn--block">启动 pinscan</button>
+        <div class="mini-run">
+          <div class="card__head">
+            <h2>当前运行</h2>
+            <span id="pinscan-running-summary" class="muted"></span>
+          </div>
+          <div id="pinscan-running-list" class="job-list muted">—</div>
+        </div>
+      </section>
     </div>
 
     <section class="card">
@@ -154,6 +193,12 @@
         <textarea id="cmd-auditor" rows="4" spellcheck="false"></textarea>
       </label>
       <div><button class="btn" data-save-cmd="auditor">保存 auditor 命令</button></div>
+
+      <label class="field field--grow">
+        <span>pinscan</span>
+        <textarea id="cmd-pinscan" rows="2" spellcheck="false"></textarea>
+      </label>
+      <div><button class="btn" data-save-cmd="pinscan">保存 pinscan 命令</button></div>
     </details>
   </main>
   <script type="module" src="/app.js"></script>

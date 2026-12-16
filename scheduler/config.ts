@@ -1,13 +1,13 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-export type Kind = "blender" | "auditor";
-export const KINDS: Kind[] = ["blender", "auditor"];
+export type Kind = "blender" | "auditor" | "pinscan";
+export const KINDS: Kind[] = ["blender", "auditor", "pinscan"];
 
 export const ROOT = join(import.meta.dir, "..");
 
 export function isKind(v: unknown): v is Kind {
-  return v === "blender" || v === "auditor";
+  return v === "blender" || v === "auditor" || v === "pinscan";
 }
 
 function configFile(kind: Kind): string {

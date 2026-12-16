@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { isKind, loadCommand, saveCommand, type Kind } from "./config.ts";
 import {
   Scheduler,
+  type PinPendingSampleOptions,
   type PendingSampleOptions,
   type SchedulerOptions,
   type TrancoSampleOptions,
@@ -16,6 +17,8 @@ export interface SchedulerServerOptions {
   sampleTranco?: (opts: TrancoSampleOptions) => Promise<string[]>;
   samplePending?: (opts: PendingSampleOptions) => Promise<string[]>;
   releasePending?: (domain: string) => Promise<void>;
+  samplePinPending?: (opts: PinPendingSampleOptions) => Promise<string[]>;
+  releasePinPending?: (domain: string) => Promise<void>;
   pendingPollMs?: number;
 }
 
@@ -34,6 +37,8 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
     sampleTranco: opts.sampleTranco,
     samplePending: opts.samplePending,
     releasePending: opts.releasePending,
+    samplePinPending: opts.samplePinPending,
+    releasePinPending: opts.releasePinPending,
     pendingPollMs: opts.pendingPollMs,
   };
   const scheduler = new Scheduler(schedulerOpts);
@@ -57,7 +62,7 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
             limit?: unknown;
           };
           const kind = body.kind;
-          if (!isKind(kind)) return json({ error: "kind 必须是 blender 或 auditor" }, 422);
+          if (!isKind(kind)) return json({ error: "kind 必须是 blender、auditor 或 pinscan" }, 422);
           if (body.source === "tranco") {
             if (kind !== "blender") return json({ error: "Tranco 随机采样只支持 blender" }, 422);
             const excludeTop = Number(body.exclude_top ?? 100000);
@@ -79,6 +84,16 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
             const ids = await scheduler.startPending({ limit });
             return json({ ok: true, ids, status: scheduler.getStatus() });
           }
+          if (body.source === "pin_pending") {
+            if (kind !== "pinscan") return json({ error: "待预筛队列只支持 pinscan" }, 422);
+            const rawLimit = body.limit;
+            const limit =
+              rawLimit === null || rawLimit === undefined || rawLimit === "" || Number(rawLimit) === 0
+                ? null
+                : Number(rawLimit);
+            const ids = await scheduler.startPinPending({ limit });
+            return json({ ok: true, ids, status: scheduler.getStatus() });
+          }
           let domains: string[];
           if (Array.isArray(body.domains)) domains = body.domains.map(String);
           else if (typeof body.domain === "string") domains = [body.domain];
@@ -88,22 +103,33 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
           return json({ ok: true, ids, status: scheduler.getStatus() });
         }
         if (req.method === "POST" && pathname === "/api/concurrency") {
-          const body = (await req.json()) as { concurrency?: unknown; auditor_concurrency?: unknown };
-          if (body.concurrency === undefined && body.auditor_concurrency === undefined) {
-            return json({ error: "需要 concurrency 或 auditor_concurrency" }, 422);
+          const body = (await req.json()) as {
+            concurrency?: unknown;
+            auditor_concurrency?: unknown;
+            pinscan_concurrency?: unknown;
+          };
+          if (
+            body.concurrency === undefined &&
+            body.auditor_concurrency === undefined &&
+            body.pinscan_concurrency === undefined
+          ) {
+            return json({ error: "需要 concurrency / auditor_concurrency / pinscan_concurrency" }, 422);
           }
           if (body.concurrency !== undefined) scheduler.setConcurrency(Number(body.concurrency));
           if (body.auditor_concurrency !== undefined) scheduler.setAuditorConcurrency(Number(body.auditor_concurrency));
+          if (body.pinscan_concurrency !== undefined) scheduler.setPinscanConcurrency(Number(body.pinscan_concurrency));
+          const st = scheduler.getStatus();
           return json({
             ok: true,
-            concurrency: scheduler.getStatus().concurrency,
-            auditor_concurrency: scheduler.getStatus().auditor_concurrency,
+            concurrency: st.concurrency,
+            auditor_concurrency: st.auditor_concurrency,
+            pinscan_concurrency: st.pinscan_concurrency,
           });
         }
         if (req.method === "POST" && pathname === "/api/stop") {
           const body = (await req.json().catch(() => ({}))) as { kind?: unknown };
           if (body.kind !== undefined && !isKind(body.kind)) {
-            return json({ error: "kind 必须是 blender 或 auditor" }, 422);
+            return json({ error: "kind 必须是 blender、auditor 或 pinscan" }, 422);
           }
           scheduler.stop(body.kind);
           return json({ ok: true, status: scheduler.getStatus() });
@@ -112,6 +138,7 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
           return json({
             blender: await loadCommand("blender"),
             auditor: await loadCommand("auditor"),
+            pinscan: await loadCommand("pinscan"),
           });
         }
         if (req.method === "PUT" && pathname.startsWith("/api/commands/")) {

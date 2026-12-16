@@ -38,17 +38,20 @@ interface PendingStatus {
 interface SchedulerStatus {
   concurrency: number;
   auditor_concurrency: number;
+  pinscan_concurrency: number;
   counts: { queued: number; running: number; done: number; failed: number };
   running: number;
   active: boolean;
   tranco: TrancoStatus | null;
   pending: PendingStatus | null;
+  pin_pending: PendingStatus | null;
   jobs: Job[];
 }
 
 interface Commands {
   blender: string;
   auditor: string;
+  pinscan: string;
 }
 
 /** 首页：等分格子，按视口宽高比算「几列几行」，每块尽量接近正方形。 */
@@ -130,6 +133,7 @@ function setupScheduler(): void {
   const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
   const concurrency = $<HTMLInputElement>("concurrency");
   const auditorConcurrency = $<HTMLInputElement>("auditor-concurrency");
+  const pinscanConcurrency = $<HTMLInputElement>("pinscan-concurrency");
   const msg = $<HTMLParagraphElement>("msg");
   const activeChips = $<HTMLDivElement>("active-chips");
   const metricRunning = $<HTMLElement>("metric-running");
@@ -140,6 +144,8 @@ function setupScheduler(): void {
   const blenderRunningSummary = $<HTMLSpanElement>("blender-running-summary");
   const auditorRunningList = $<HTMLDivElement>("auditor-running-list");
   const auditorRunningSummary = $<HTMLSpanElement>("auditor-running-summary");
+  const pinscanRunningList = $<HTMLDivElement>("pinscan-running-list");
+  const pinscanRunningSummary = $<HTMLSpanElement>("pinscan-running-summary");
   const failedList = $<HTMLDivElement>("failed-list");
 
   const blenderSource = $<HTMLSelectElement>("blender-source");
@@ -155,8 +161,15 @@ function setupScheduler(): void {
   const auditLimit = $<HTMLInputElement>("audit-limit");
   const domainsAuditor = $<HTMLTextAreaElement>("domains-auditor");
 
+  const pinscanSource = $<HTMLSelectElement>("pinscan-source");
+  const pinscanPendingFields = $<HTMLElement>("pinscan-pending-fields");
+  const pinscanDomainsField = $<HTMLElement>("pinscan-domains-field");
+  const pinscanLimit = $<HTMLInputElement>("pinscan-limit");
+  const domainsPinscan = $<HTMLTextAreaElement>("domains-pinscan");
+
   const cmdBlender = $<HTMLTextAreaElement>("cmd-blender");
   const cmdAuditor = $<HTMLTextAreaElement>("cmd-auditor");
+  const cmdPinscan = $<HTMLTextAreaElement>("cmd-pinscan");
 
   const say = (text: string): void => {
     msg.textContent = text;
@@ -174,8 +187,10 @@ function setupScheduler(): void {
 
   let concurrencyTouched = false;
   let auditorConcurrencyTouched = false;
+  let pinscanConcurrencyTouched = false;
   let blenderActive = false;
   let auditorActive = false;
+  let pinscanActive = false;
 
   function syncForms(): void {
     const tranco = blenderSource.value === "tranco";
@@ -184,9 +199,13 @@ function setupScheduler(): void {
     const pending = auditorSource.value === "audit_pending";
     auditorPendingFields.hidden = !pending;
     auditorDomainsField.hidden = pending;
+    const pinPending = pinscanSource.value === "pin_pending";
+    pinscanPendingFields.hidden = !pinPending;
+    pinscanDomainsField.hidden = pinPending;
   }
   blenderSource.addEventListener("change", syncForms);
   auditorSource.addEventListener("change", syncForms);
+  pinscanSource.addEventListener("change", syncForms);
   syncForms();
 
   function renderJobLine(job: Job, withError: boolean): HTMLDivElement {
@@ -239,11 +258,17 @@ function setupScheduler(): void {
     } else if (s.pending?.error) {
       add(`待判定错误：${s.pending.error}`, "chip--err");
     }
+    if (s.pin_pending?.active) {
+      add(`待预筛无限 · 已入队 ${s.pin_pending.enqueued}${s.pin_pending.waiting ? " · 等待新工具站" : ""}`, "chip--ok");
+      if (s.pin_pending.error) add("待预筛网络波动 · 自动重试中", "chip--warn", s.pin_pending.error);
+    } else if (s.pin_pending?.error) {
+      add(`待预筛错误：${s.pin_pending.error}`, "chip--err");
+    }
     if (activeChips.childElementCount === 0) add("暂无运行中的无限任务", "chip--idle");
   }
 
   function renderKindRunning(
-    kind: "blender" | "auditor",
+    kind: "blender" | "auditor" | "pinscan",
     listEl: HTMLDivElement,
     summaryEl: HTMLSpanElement,
     jobs: Job[],
@@ -266,6 +291,7 @@ function setupScheduler(): void {
     const failed = jobs.filter((j) => j.status === "failed").slice(0, 5);
     renderKindRunning("blender", blenderRunningList, blenderRunningSummary, jobs);
     renderKindRunning("auditor", auditorRunningList, auditorRunningSummary, jobs);
+    renderKindRunning("pinscan", pinscanRunningList, pinscanRunningSummary, jobs);
 
     failedList.replaceChildren();
     if (failed.length === 0) failedList.textContent = "—";
@@ -275,10 +301,13 @@ function setupScheduler(): void {
   function syncStartButtons(): void {
     const startBlender = $<HTMLButtonElement>("start-blender");
     const startAuditor = $<HTMLButtonElement>("start-auditor");
+    const startPinscan = $<HTMLButtonElement>("start-pinscan");
     startBlender.textContent = blenderActive ? "停止 blender" : "启动 blender";
     startBlender.className = blenderActive ? "btn btn--block btn--stop" : "btn btn--primary btn--block";
     startAuditor.textContent = auditorActive ? "停止 auditor" : "启动 auditor";
     startAuditor.className = auditorActive ? "btn btn--block btn--stop" : "btn btn--primary btn--block";
+    startPinscan.textContent = pinscanActive ? "停止 pinscan" : "启动 pinscan";
+    startPinscan.className = pinscanActive ? "btn btn--block btn--stop" : "btn btn--primary btn--block";
   }
 
   async function refresh(): Promise<void> {
@@ -296,6 +325,9 @@ function setupScheduler(): void {
       auditorActive =
         Boolean(s.pending?.active) ||
         s.jobs.some((j) => j.kind === "auditor" && (j.status === "running" || j.status === "queued"));
+      pinscanActive =
+        Boolean(s.pin_pending?.active) ||
+        s.jobs.some((j) => j.kind === "pinscan" && (j.status === "running" || j.status === "queued"));
       syncStartButtons();
       renderChips(s);
       renderLists(s.jobs);
@@ -305,6 +337,9 @@ function setupScheduler(): void {
       }
       if (!auditorConcurrencyTouched && document.activeElement !== auditorConcurrency) {
         auditorConcurrency.value = String(s.auditor_concurrency);
+      }
+      if (!pinscanConcurrencyTouched && document.activeElement !== pinscanConcurrency) {
+        pinscanConcurrency.value = String(s.pinscan_concurrency);
       }
     } catch (err) {
       activeChips.replaceChildren();
@@ -320,6 +355,7 @@ function setupScheduler(): void {
       const cmds = await api<Commands>("/commands");
       cmdBlender.value = cmds.blender;
       cmdAuditor.value = cmds.auditor;
+      cmdPinscan.value = cmds.pinscan;
     } catch (err) {
       say(`读取命令失败：${err instanceof Error ? err.message : err}`);
     }
@@ -327,16 +363,22 @@ function setupScheduler(): void {
 
   $("save-concurrency").addEventListener("click", async () => {
     try {
-      const res = await api<{ concurrency: number; auditor_concurrency: number }>("/concurrency", {
+      const res = await api<{
+        concurrency: number;
+        auditor_concurrency: number;
+        pinscan_concurrency: number;
+      }>("/concurrency", {
         method: "POST",
         body: JSON.stringify({
           concurrency: Number(concurrency.value),
           auditor_concurrency: Number(auditorConcurrency.value),
+          pinscan_concurrency: Number(pinscanConcurrency.value),
         }),
       });
       concurrencyTouched = false;
       auditorConcurrencyTouched = false;
-      say(`并发已设为 blender ${res.concurrency} / auditor ${res.auditor_concurrency}`);
+      pinscanConcurrencyTouched = false;
+      say(`并发已设为 blender ${res.concurrency} / auditor ${res.auditor_concurrency} / pinscan ${res.pinscan_concurrency}`);
       await refresh();
     } catch (err) {
       say(err instanceof Error ? err.message : String(err));
@@ -428,6 +470,48 @@ function setupScheduler(): void {
     }
   });
 
+  $("start-pinscan").addEventListener("click", async () => {
+    try {
+      if (pinscanActive) {
+        await api("/stop", { method: "POST", body: JSON.stringify({ kind: "pinscan" }) });
+        say("已停止 pinscan");
+        await refresh();
+        return;
+      }
+      if (pinscanSource.value === "pin_pending") {
+        const rawLimit = pinscanLimit.value.trim();
+        const res = await api<{ ids: number[] }>("/jobs", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "pinscan",
+            source: "pin_pending",
+            limit: rawLimit === "" ? null : Number(rawLimit),
+          }),
+        });
+        say(
+          rawLimit === "" || Number(rawLimit) === 0
+            ? `pinscan 无限任务已启动（首批 ${res.ids.length} 个）`
+            : `已加入 ${res.ids.length} 个待预筛任务`,
+        );
+      } else {
+        const list = domainsPinscan.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        if (list.length === 0) {
+          say("请先填域名");
+          return;
+        }
+        const res = await api<{ ids: number[] }>("/jobs", {
+          method: "POST",
+          body: JSON.stringify({ kind: "pinscan", domains: list }),
+        });
+        domainsPinscan.value = "";
+        say(`已加入 ${res.ids.length} 个 pinscan 任务`);
+      }
+      await refresh();
+    } catch (err) {
+      say(err instanceof Error ? err.message : String(err));
+    }
+  });
+
   $("stop").addEventListener("click", async () => {
     if (!confirm("确定停止所有正在运行和排队的任务？")) return;
     try {
@@ -442,7 +526,7 @@ function setupScheduler(): void {
   for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-save-cmd]")) {
     btn.addEventListener("click", async () => {
       const which = btn.dataset.saveCmd as keyof Commands;
-      const textarea = which === "blender" ? cmdBlender : cmdAuditor;
+      const textarea = which === "blender" ? cmdBlender : which === "auditor" ? cmdAuditor : cmdPinscan;
       try {
         await api(`/commands/${which}`, {
           method: "PUT",

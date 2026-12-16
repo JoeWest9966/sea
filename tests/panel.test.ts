@@ -77,7 +77,10 @@ test("panel：scheduler 页面 + 代理 /api/scheduler", async () => {
     const base = `http://${server.hostname}:${server.port}`;
     const page = await fetch(`${base}/scheduler`);
     expect(page.status).toBe(200);
-    expect(await page.text()).toContain('data-page="scheduler"');
+    const schedHtml = await page.text();
+    expect(schedHtml).toContain('data-page="scheduler"');
+    expect(schedHtml).toContain('start-pinscan');
+    expect(schedHtml).toContain('pinscan-concurrency');
     const proxied = await fetch(`${base}/api/scheduler/status`);
     expect(proxied.status).toBe(200);
     expect(((await proxied.json()) as { concurrency: number }).concurrency).toBe(2);

@@ -70,10 +70,10 @@ bun run blender/cli.ts stats
 ## scheduler
 
 - 页面：`http://<host>:8100/scheduler`
-- 能力：blender / auditor 各自独立并发数（页面「blender 并发」「auditor 并发」）、按类型（`blender` / `auditor`）提交域名列表、启动/停止、查看任务状态（queued/running/done/failed）、在线编辑启动命令。
+- 能力：blender / auditor / pinscan 各自独立并发数（页面「blender 并发」「auditor 并发」「pinscan 并发」）、按类型（`blender` / `auditor` / `pinscan`）提交域名列表、启动/停止、查看任务状态（queued/running/done/failed）、在线编辑启动命令。
 - Tranco 随机来源：blender 可选「Tranco 随机（排除前 N + 库里已有）」，运行前指定数量，或留空/0 表示无限持续到停止；Tranco CSV 放在 999 的 `/opt/sea/data/tranco_Q2ZV4.csv`，由 dbapi `/api/tranco/sample` 采样。
 - auditor 待判定来源：auditor 可选「待判定队列（库内未判/内容变更）」，数量留空/0 表示无限（待判为空时轮询等待新页面，直到手动停止）；dbapi 用 `audit_leases` 表原子占位/租约（完成、失败、停止或超时释放），避免并发/重启重复判定。
-- 命令模板在 `scheduler/blender.json` 和 `scheduler/auditor.json`，命令里的 `{domain}` 会替换为域名后用 `bash -lc` 执行。
+- 命令模板在 `scheduler/blender.json`、`scheduler/auditor.json` 和 `scheduler/pinscan.json`，命令里的 `{domain}` 会替换为域名后用 `bash -lc` 执行。
 - 状态存在 `data/scheduler.db`，与 `sea.db` 分开；每次运行只在 `runs` 表留一条汇总，任务明细只保留最近 20 条并自动清理。
 - 页面只显示当前运行的汇总（并发、运行/排队/完成/失败计数）、当前运行中的任务和最近 5 条失败，不铺开历史列表。
 
@@ -96,10 +96,11 @@ bunx tsc --noEmit
   bun run pinscan scan --limit 20 --force
   bun run pinscan scan --domain example.com --dry-run --json
   ```
-  不给 `--domain` 时从 `audits` 的 `verdict='1'` 工具站取未扫过的（`status=ok` 跳过，`unknown` 允许重试；`--force` 全量重扫）；本机有 `data/remote.json` 时自动走 dbapi。
+  不给 `--domain` 时从 `audits` 的 `verdict='1'` 工具站取未扫过的（`pin_scans` 已有记录即跳过，`--force` 全量重扫）；本机有 `data/remote.json` 时自动走 dbapi。
 - 范围：先只抓每个工具站首页一次（Scrapling `Fetcher`，默认超时 15s，可在 `pinscan/config.json` 调）；工具站多为单页，Pinterest 验证 meta、外链、嵌入组件和 pixel 通常在首页 head/footer。
 - 判据：页面里出现 Pinterest 域名链接/资源（`pinterest.*`、`pinimg.com`）、`p:domain_verify` meta、`data-pin-*` / `pinit.js` / `pin.js`、`pintrk`/`ct.pinterest.com` 等任一痕迹 → `has_pinterest=1`；没有 → `0`；仅正文提到“Pinterest”不算。抓取失败/HTTP 错误/空页面 → `status='unknown'`、`has_pinterest=null`，不记 0。
 - 页面：`/pinscan` 显示已扫描 / 有 Pinterest / 无 Pinterest / 未知 统计和最近结果。
+- scheduler：新增 pinscan 卡，支持独立并发（`pinscan_concurrency`）、待预筛队列（`audits verdict=1` 且 `pin_scans` 里没有的，带 `pin_scan_leases` 租约）、数量留空/0 无限轮询、按类型启动/停止；命令模板在 `scheduler/pinscan.json`。
 
 ## pinterest（验证层）
 

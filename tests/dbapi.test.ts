@@ -243,6 +243,17 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       await fetch(`${base}/api/pinscan/tools?limit=5`, { headers: { authorization: "Bearer secret" } })
     ).json()) as { tools: { domain: string }[] };
     expect(stoolsBefore.tools.some((t) => t.domain === "a.com")).toBe(true);
+    // pinscan 待预筛队列：领取带租约，重复领取为空，释放后可再领
+    const sp1 = (await (await post("/api/pinscan/pending", { count: 5 })).json()) as { domains: string[] };
+    expect(sp1.domains).toEqual(["a.com"]);
+    const sp2 = (await (await post("/api/pinscan/pending", { count: 5 })).json()) as { domains: string[] };
+    expect(sp2.domains).toEqual([]);
+    const srel = (await (await post("/api/pinscan/release", { domain: "a.com" })).json()) as { ok: boolean; released: number };
+    expect(srel.released).toBe(1);
+    const sp3 = (await (await post("/api/pinscan/pending", { count: 5 })).json()) as { domains: string[] };
+    expect(sp3.domains).toEqual(["a.com"]);
+    const spBad = await post("/api/pinscan/pending", { count: 0 });
+    expect(spBad.status).toBe(422);
     const scanBad1 = await post("/api/pinscan/save", {
       domain: "a.com",
       url: "https://a.com",
@@ -276,6 +287,8 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       checked_at: "2026-12-16T00:00:00.000Z",
     });
     expect(scanOk.status).toBe(200);
+    const spAfterSave = (await (await post("/api/pinscan/pending", { count: 5 })).json()) as { domains: string[] };
+    expect(spAfterSave.domains).toEqual([]);
     const scanOverview = (await (
       await fetch(`${base}/api/pinscan/overview`, { headers: { authorization: "Bearer secret" } })
     ).json()) as { total: number; has_pinterest: number; no_pinterest: number; unknown: number; rows: { domain: string }[] };

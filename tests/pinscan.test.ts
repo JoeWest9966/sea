@@ -4,7 +4,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  claimPinScanPending,
   listPinScanTools,
+  releasePinScanLease,
   openDb,
   readPinScanOverview,
   savePinScan,
@@ -111,7 +113,7 @@ describe("pinscan", () => {
     }
   });
 
-  test("工具站队列：跳过 ok，unknown 可重试，force 包含全部", () => {
+  test("工具站队列：跳过已扫过的，force 包含全部", () => {
     const dbFile = join(tmp, "queue.db");
     const db = openDb(dbFile);
     try {
@@ -134,13 +136,21 @@ describe("pinscan", () => {
         checked_at: "2026-01-02T00:00:00.000Z",
       });
       const first = listPinScanTools(db, 10, false);
-      expect(first.tools.map((t) => t.domain).sort()).toEqual(["b.com", "c.com"]);
+      expect(first.tools.map((t) => t.domain).sort()).toEqual(["c.com"]);
       const forced = listPinScanTools(db, 10, true);
       expect(forced.tools.map((t) => t.domain).sort()).toEqual(["a.com", "b.com", "c.com"]);
       const ov = readPinScanOverview(db);
       expect(ov.total).toBe(2);
       expect(ov.has_pinterest).toBe(1);
       expect(ov.unknown).toBe(1);
+      // 待预筛队列：只领取还没扫过的 c.com；租约占用后再次领取为空；释放后可再领
+      const claim1 = claimPinScanPending(db, 10, 60000);
+      expect(claim1.domains).toEqual(["c.com"]);
+      const claim2 = claimPinScanPending(db, 10, 60000);
+      expect(claim2.domains).toEqual([]);
+      expect(releasePinScanLease(db, { domain: "c.com" })).toBe(1);
+      const claim3 = claimPinScanPending(db, 10, 60000);
+      expect(claim3.domains).toEqual(["c.com"]);
     } finally {
       db.close();
     }

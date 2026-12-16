@@ -6,10 +6,18 @@ import { ensurePinScanTable, savePinScan, type PinScanInput, type PinScanRow, ty
 import type { PinScanOptions, PinScanRecord, PinScanResult } from "./models.ts";
 
 export type { PinScanRecord, PinScanResult, PinScanOptions } from "./models.ts";
-export type { PinScanInput, PinScanRow, PinScanOverview, ToolTarget } from "./store.ts";
+export type { PinScanInput, PinScanRow, PinScanOverview, ToolTarget, PinScanPendingItem } from "./store.ts";
 export { scanUrls, loadPinScanConfig } from "./scan.ts";
 export { openDb } from "../blender/store.ts";
-export { ensurePinScanTable, savePinScan, listPinScanTools, readPinScanOverview, normalizeDomain } from "./store.ts";
+export {
+  ensurePinScanTable,
+  savePinScan,
+  listPinScanTools,
+  readPinScanOverview,
+  normalizeDomain,
+  claimPinScanPending,
+  releasePinScanLease,
+} from "./store.ts";
 
 function toInput(rec: PinScanRecord): PinScanInput {
   return {
