@@ -130,19 +130,29 @@ function setupScheduler(): void {
   const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
   const concurrency = $<HTMLInputElement>("concurrency");
   const auditorConcurrency = $<HTMLInputElement>("auditor-concurrency");
-  const kind = $<HTMLSelectElement>("kind");
-  const source = $<HTMLSelectElement>("source");
-  const domainsField = $<HTMLElement>("domains-field");
-  const trancoFields = $<HTMLElement>("tranco-fields");
-  const pendingFields = $<HTMLElement>("pending-fields");
+  const msg = $<HTMLParagraphElement>("msg");
+  const activeChips = $<HTMLDivElement>("active-chips");
+  const metricRunning = $<HTMLElement>("metric-running");
+  const metricQueued = $<HTMLElement>("metric-queued");
+  const metricDone = $<HTMLElement>("metric-done");
+  const metricFailed = $<HTMLElement>("metric-failed");
+  const runningList = $<HTMLDivElement>("running-list");
+  const runningSummary = $<HTMLSpanElement>("running-summary");
+  const failedList = $<HTMLDivElement>("failed-list");
+
+  const blenderSource = $<HTMLSelectElement>("blender-source");
+  const blenderTrancoFields = $<HTMLElement>("blender-tranco-fields");
+  const blenderDomainsField = $<HTMLElement>("blender-domains-field");
   const excludeTop = $<HTMLInputElement>("exclude-top");
   const limit = $<HTMLInputElement>("limit");
+  const domainsBlender = $<HTMLTextAreaElement>("domains-blender");
+
+  const auditorSource = $<HTMLSelectElement>("auditor-source");
+  const auditorPendingFields = $<HTMLElement>("auditor-pending-fields");
+  const auditorDomainsField = $<HTMLElement>("auditor-domains-field");
   const auditLimit = $<HTMLInputElement>("audit-limit");
-  const domains = $<HTMLTextAreaElement>("domains");
-  const msg = $<HTMLParagraphElement>("msg");
-  const statusLine = $<HTMLSpanElement>("status-line");
-  const runningList = $<HTMLDivElement>("running-list");
-  const failedList = $<HTMLDivElement>("failed-list");
+  const domainsAuditor = $<HTMLTextAreaElement>("domains-auditor");
+
   const cmdBlender = $<HTMLTextAreaElement>("cmd-blender");
   const cmdAuditor = $<HTMLTextAreaElement>("cmd-auditor");
 
@@ -163,48 +173,63 @@ function setupScheduler(): void {
   let concurrencyTouched = false;
   let auditorConcurrencyTouched = false;
 
-  const trancoOption = source.querySelector<HTMLOptionElement>('option[value="tranco"]')!;
-  const pendingOption = source.querySelector<HTMLOptionElement>('option[value="audit_pending"]')!;
-
-  function syncSource(): void {
-    const isAuditor = kind.value === "auditor";
-    trancoOption.hidden = isAuditor;
-    trancoOption.disabled = isAuditor;
-    pendingOption.hidden = !isAuditor;
-    pendingOption.disabled = !isAuditor;
-    if (isAuditor && source.value === "tranco") source.value = "audit_pending";
-    if (!isAuditor && source.value === "audit_pending") source.value = "list";
-    const tranco = source.value === "tranco" && !isAuditor;
-    const pending = source.value === "audit_pending" && isAuditor;
-    domainsField.hidden = tranco || pending;
-    trancoFields.hidden = !tranco;
-    pendingFields.hidden = !pending;
+  function syncForms(): void {
+    const tranco = blenderSource.value === "tranco";
+    blenderTrancoFields.hidden = !tranco;
+    blenderDomainsField.hidden = tranco;
+    const pending = auditorSource.value === "audit_pending";
+    auditorPendingFields.hidden = !pending;
+    auditorDomainsField.hidden = pending;
   }
-  kind.addEventListener("change", () => {
-    if (kind.value === "auditor") source.value = "audit_pending";
-    else if (source.value === "audit_pending") source.value = "list";
-    syncSource();
-  });
-  source.addEventListener("change", syncSource);
-  syncSource();
+  blenderSource.addEventListener("change", syncForms);
+  auditorSource.addEventListener("change", syncForms);
+  syncForms();
 
   function renderJobLine(job: Job, withError: boolean): HTMLDivElement {
     const row = document.createElement("div");
     row.className = "job-line";
-    const parts: [string, string][] = [
-      [job.kind, "mono muted"],
-      [job.domain, ""],
-      [fmtDuration(job), "mono muted"],
-    ];
-    if (withError && job.error) parts.push([job.error, "error"]);
-    for (const [text, cls] of parts) {
-      const span = document.createElement("span");
-      if (cls) span.className = cls;
-      span.textContent = text;
-      if (cls === "error") span.title = text;
-      row.append(span);
+
+    const kind = document.createElement("span");
+    kind.className = `tag tag--${job.kind}`;
+    kind.textContent = job.kind;
+    row.append(kind);
+
+    const domain = document.createElement("span");
+    domain.className = "job-domain";
+    domain.textContent = job.domain;
+    row.append(domain);
+
+    const dur = document.createElement("span");
+    dur.className = "job-dur";
+    dur.textContent = fmtDuration(job);
+    row.append(dur);
+
+    if (withError && job.error) {
+      const err = document.createElement("span");
+      err.className = "error";
+      err.textContent = job.error;
+      err.title = job.error;
+      row.append(err);
     }
     return row;
+  }
+
+  function renderChips(s: SchedulerStatus): void {
+    activeChips.replaceChildren();
+    const add = (text: string, cls: string): void => {
+      const chip = document.createElement("span");
+      chip.className = `chip ${cls}`;
+      chip.textContent = text;
+      activeChips.append(chip);
+    };
+    if (s.tranco?.active) add(`Tranco 无限 · 已入队 ${s.tranco.enqueued}`, "chip--ok");
+    else if (s.tranco?.error) add(`Tranco 错误：${s.tranco.error}`, "chip--err");
+    if (s.pending?.active) {
+      add(`待判定无限 · 已入队 ${s.pending.enqueued}${s.pending.waiting ? " · 等待新页面" : ""}`, "chip--ok");
+    } else if (s.pending?.error) {
+      add(`待判定错误：${s.pending.error}`, "chip--err");
+    }
+    if (activeChips.childElementCount === 0) add("暂无运行中的无限任务", "chip--idle");
   }
 
   function renderLists(jobs: Job[]): void {
@@ -212,8 +237,20 @@ function setupScheduler(): void {
     const failed = jobs.filter((j) => j.status === "failed").slice(0, 5);
 
     runningList.replaceChildren();
-    if (running.length === 0) runningList.textContent = "—";
-    else for (const job of running) runningList.append(renderJobLine(job, false));
+    if (running.length === 0) {
+      runningList.textContent = "—";
+      runningSummary.textContent = "";
+    } else {
+      const shown = running.slice(0, 10);
+      for (const job of shown) runningList.append(renderJobLine(job, false));
+      if (running.length > shown.length) {
+        const more = document.createElement("div");
+        more.className = "job-more muted";
+        more.textContent = `还有 ${running.length - shown.length} 条运行中未显示`;
+        runningList.append(more);
+      }
+      runningSummary.textContent = `显示前 ${shown.length} 条 / 共 ${running.length} 条`;
+    }
 
     failedList.replaceChildren();
     if (failed.length === 0) failedList.textContent = "—";
@@ -223,27 +260,27 @@ function setupScheduler(): void {
   async function refresh(): Promise<void> {
     try {
       const s = await api<SchedulerStatus>("/status");
-      const tranco = s.tranco?.active
-        ? ` · Tranco 无限运行中（已入队 ${s.tranco.enqueued}）`
-        : s.tranco?.error
-          ? ` · Tranco 错误：${s.tranco.error}`
-          : "";
-      const pending = s.pending?.active
-        ? ` · 待判定运行中（已入队 ${s.pending.enqueued}${s.pending.waiting ? "，等待新页面" : ""}）`
-        : s.pending?.error
-          ? ` · 待判定错误：${s.pending.error}`
-          : "";
-      statusLine.textContent =
-        `并发 blender ${s.concurrency} / auditor ${s.auditor_concurrency} · 运行 ${s.counts.running} · 排队 ${s.counts.queued} · 完成 ${s.counts.done} · 失败 ${s.counts.failed}${tranco}${pending}`;
+      const running = s.jobs.filter((j) => j.status === "running").length;
+      const queued = s.jobs.filter((j) => j.status === "queued").length;
+      metricRunning.textContent = String(running);
+      metricQueued.textContent = String(queued);
+      metricDone.textContent = String(s.counts.done);
+      metricFailed.textContent = String(s.counts.failed);
+      renderChips(s);
+      renderLists(s.jobs);
+
       if (!concurrencyTouched && document.activeElement !== concurrency) {
         concurrency.value = String(s.concurrency);
       }
       if (!auditorConcurrencyTouched && document.activeElement !== auditorConcurrency) {
         auditorConcurrency.value = String(s.auditor_concurrency);
       }
-      renderLists(s.jobs);
     } catch (err) {
-      statusLine.textContent = err instanceof Error ? err.message : "连接失败";
+      activeChips.replaceChildren();
+      const chip = document.createElement("span");
+      chip.className = "chip chip--err";
+      chip.textContent = err instanceof Error ? err.message : "连接失败";
+      activeChips.append(chip);
     }
   }
 
@@ -275,9 +312,46 @@ function setupScheduler(): void {
     }
   });
 
-  $("start").addEventListener("click", async () => {
+  $("start-blender").addEventListener("click", async () => {
     try {
-      if (source.value === "audit_pending" && kind.value === "auditor") {
+      if (blenderSource.value === "tranco") {
+        const rawLimit = limit.value.trim();
+        const res = await api<{ ids: number[] }>("/jobs", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "blender",
+            source: "tranco",
+            exclude_top: Number(excludeTop.value),
+            limit: rawLimit === "" ? null : Number(rawLimit),
+          }),
+        });
+        say(
+          rawLimit === "" || Number(rawLimit) === 0
+            ? `blender 无限任务已启动（首批 ${res.ids.length} 个）`
+            : `已加入 ${res.ids.length} 个 Tranco 随机任务`,
+        );
+      } else {
+        const list = domainsBlender.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        if (list.length === 0) {
+          say("请先填域名");
+          return;
+        }
+        const res = await api<{ ids: number[] }>("/jobs", {
+          method: "POST",
+          body: JSON.stringify({ kind: "blender", domains: list }),
+        });
+        domainsBlender.value = "";
+        say(`已加入 ${res.ids.length} 个 blender 任务`);
+      }
+      await refresh();
+    } catch (err) {
+      say(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  $("start-auditor").addEventListener("click", async () => {
+    try {
+      if (auditorSource.value === "audit_pending") {
         const rawLimit = auditLimit.value.trim();
         const res = await api<{ ids: number[] }>("/jobs", {
           method: "POST",
@@ -289,43 +363,22 @@ function setupScheduler(): void {
         });
         say(
           rawLimit === "" || Number(rawLimit) === 0
-            ? `待判定无限任务已启动（首批 ${res.ids.length} 个）`
+            ? `auditor 无限任务已启动（首批 ${res.ids.length} 个）`
             : `已加入 ${res.ids.length} 个待判定任务`,
         );
-        await refresh();
-        return;
-      }
-      if (source.value === "tranco" && kind.value === "blender") {
-        const exclude = Number(excludeTop.value);
-        const rawLimit = limit.value.trim();
+      } else {
+        const list = domainsAuditor.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+        if (list.length === 0) {
+          say("请先填域名");
+          return;
+        }
         const res = await api<{ ids: number[] }>("/jobs", {
           method: "POST",
-          body: JSON.stringify({
-            kind: "blender",
-            source: "tranco",
-            exclude_top: exclude,
-            limit: rawLimit === "" ? null : Number(rawLimit),
-          }),
+          body: JSON.stringify({ kind: "auditor", domains: list }),
         });
-        say(
-          rawLimit === "" || Number(rawLimit) === 0
-            ? `Tranco 无限任务已启动（首批 ${res.ids.length} 个）`
-            : `已加入 ${res.ids.length} 个 Tranco 随机任务`,
-        );
-        await refresh();
-        return;
+        domainsAuditor.value = "";
+        say(`已加入 ${res.ids.length} 个 auditor 任务`);
       }
-      const list = domains.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
-      if (list.length === 0) {
-        say("请先填域名");
-        return;
-      }
-      const res = await api<{ ids: number[] }>("/jobs", {
-        method: "POST",
-        body: JSON.stringify({ kind: kind.value, domains: list }),
-      });
-      domains.value = "";
-      say(`已加入 ${res.ids.length} 个任务`);
       await refresh();
     } catch (err) {
       say(err instanceof Error ? err.message : String(err));
@@ -333,9 +386,10 @@ function setupScheduler(): void {
   });
 
   $("stop").addEventListener("click", async () => {
+    if (!confirm("确定停止所有正在运行和排队的任务？")) return;
     try {
       await api("/stop", { method: "POST", body: "{}" });
-      say("已停止");
+      say("已停止全部任务");
       await refresh();
     } catch (err) {
       say(err instanceof Error ? err.message : String(err));

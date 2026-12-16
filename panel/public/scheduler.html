@@ -18,43 +18,64 @@
     <a class="bar__nav" href="/auditor">auditor</a>
   </header>
 
-  <main class="page page--wide">
-    <section class="card">
-      <div class="row">
-        <label class="field">
+  <main class="page page--wide sched">
+    <section class="card sched-dash">
+      <div class="sched-dash__top">
+        <div>
+          <h2>运行状态</h2>
+          <div id="active-chips" class="chips"></div>
+        </div>
+        <button id="stop" class="btn btn--danger btn--lg">停止全部</button>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <span class="metric__label">运行中</span>
+          <strong id="metric-running">—</strong>
+        </div>
+        <div class="metric">
+          <span class="metric__label">排队</span>
+          <strong id="metric-queued">—</strong>
+        </div>
+        <div class="metric">
+          <span class="metric__label">本轮完成</span>
+          <strong id="metric-done">—</strong>
+        </div>
+        <div class="metric">
+          <span class="metric__label">本轮失败</span>
+          <strong id="metric-failed">—</strong>
+        </div>
+      </div>
+
+      <div class="sched-conc">
+        <label class="field field--inline">
           <span>blender 并发</span>
           <input id="concurrency" type="number" min="1" max="32" step="1" value="2">
         </label>
-        <label class="field">
+        <label class="field field--inline">
           <span>auditor 并发</span>
           <input id="auditor-concurrency" type="number" min="1" max="32" step="1" value="2">
         </label>
         <button id="save-concurrency" class="btn">保存并发</button>
-        <button id="stop" class="btn btn--danger">停止</button>
-        <span id="status-line" class="status-line">连接中…</span>
+        <span id="msg" class="msg sched-msg" role="status"></span>
       </div>
+    </section>
 
-      <div class="row row--top">
-        <label class="field">
-          <span>任务类型</span>
-          <select id="kind">
-            <option value="blender">blender capture</option>
-            <option value="auditor">auditor 判定</option>
-          </select>
-        </label>
+    <div class="start-grid">
+      <section class="card start-card">
+        <div class="start-card__head">
+          <h2>blender 采集</h2>
+          <span class="tag tag--blender">blender</span>
+        </div>
+        <p class="muted start-card__desc">从 Tranco 随机抽样（排除前 N + 库里已有），或手动指定域名。</p>
         <label class="field">
           <span>来源</span>
-          <select id="source">
+          <select id="blender-source">
+            <option value="tranco">Tranco 随机</option>
             <option value="list">指定域名</option>
-            <option value="tranco">Tranco 随机（排除前 N + 库里已有）</option>
-            <option value="audit_pending">待判定队列（库内未判/内容变更）</option>
           </select>
         </label>
-        <label class="field field--grow" id="domains-field">
-          <span>域名（每行一个）</span>
-          <textarea id="domains" rows="4" placeholder="akerun.com&#10;whatstheid.com"></textarea>
-        </label>
-        <div class="field tranco-fields" id="tranco-fields" hidden>
+        <div class="fields-row" id="blender-tranco-fields">
           <label class="field">
             <span>排除前 N 名</span>
             <input id="exclude-top" type="number" min="0" step="1" value="100000">
@@ -64,42 +85,70 @@
             <input id="limit" type="number" min="0" step="1" placeholder="留空 = 无限">
           </label>
         </div>
-        <div class="field tranco-fields" id="pending-fields" hidden>
+        <label class="field" id="blender-domains-field" hidden>
+          <span>域名（每行一个）</span>
+          <textarea id="domains-blender" rows="4" placeholder="akerun.com&#10;whatstheid.com"></textarea>
+        </label>
+        <button id="start-blender" class="btn btn--primary btn--block">启动 blender</button>
+      </section>
+
+      <section class="card start-card">
+        <div class="start-card__head">
+          <h2>auditor 判定</h2>
+          <span class="tag tag--auditor">auditor</span>
+        </div>
+        <p class="muted start-card__desc">从待判定队列自动领取（未判或内容变更的页面），或手动指定域名。</p>
+        <label class="field">
+          <span>来源</span>
+          <select id="auditor-source">
+            <option value="audit_pending">待判定队列（库内未判/变更）</option>
+            <option value="list">指定域名</option>
+          </select>
+        </label>
+        <div class="fields-row" id="auditor-pending-fields">
           <label class="field">
             <span>数量（留空或 0 = 无限直到停止）</span>
             <input id="audit-limit" type="number" min="0" step="1" placeholder="留空 = 无限">
           </label>
         </div>
-        <button id="start" class="btn btn--primary">启动</button>
-      </div>
-      <p id="msg" class="msg" role="status"></p>
-    </section>
+        <label class="field" id="auditor-domains-field" hidden>
+          <span>域名（每行一个）</span>
+          <textarea id="domains-auditor" rows="4" placeholder="akerun.com&#10;whatstheid.com"></textarea>
+        </label>
+        <button id="start-auditor" class="btn btn--primary btn--block">启动 auditor</button>
+      </section>
+    </div>
 
     <section class="card">
-      <h2>当前运行</h2>
+      <div class="card__head">
+        <h2>当前运行</h2>
+        <span id="running-summary" class="muted"></span>
+      </div>
       <div id="running-list" class="job-list muted">—</div>
     </section>
 
     <section class="card">
-      <h2>最近失败</h2>
+      <div class="card__head">
+        <h2>最近失败</h2>
+      </div>
       <div id="failed-list" class="job-list muted">—</div>
     </section>
 
-    <section class="card">
-      <h2>启动命令（可编辑）</h2>
+    <details class="card details-card">
+      <summary>启动命令（高级，可编辑）</summary>
       <p class="muted">命令里的 <code>{domain}</code> 会替换成域名，用 bash 执行。</p>
       <label class="field field--grow">
         <span>blender</span>
         <textarea id="cmd-blender" rows="2" spellcheck="false"></textarea>
       </label>
-      <button class="btn" data-save-cmd="blender">保存 blender 命令</button>
+      <div><button class="btn" data-save-cmd="blender">保存 blender 命令</button></div>
 
       <label class="field field--grow">
         <span>auditor</span>
         <textarea id="cmd-auditor" rows="4" spellcheck="false"></textarea>
       </label>
-      <button class="btn" data-save-cmd="auditor">保存 auditor 命令</button>
-    </section>
+      <div><button class="btn" data-save-cmd="auditor">保存 auditor 命令</button></div>
+    </details>
   </main>
   <script type="module" src="/app.js"></script>
 </body>
