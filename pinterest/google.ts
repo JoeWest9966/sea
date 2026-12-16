@@ -38,21 +38,28 @@ async function waitForDebug(port: number, timeoutMs: number): Promise<void> {
   throw new CdpError("Chromium 调试端口未就绪");
 }
 
+type CdpEventHandler = (params: Record<string, unknown>) => void;
+
 class Cdp {
   private ws: WebSocket;
   private nextId = 1;
   private pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+  private handlers = new Map<string, Set<CdpEventHandler>>();
 
   constructor(ws: WebSocket) {
     this.ws = ws;
     this.ws.onmessage = (event) => {
       const raw = typeof event.data === "string" ? event.data : "";
       if (!raw) return;
-      let msg: { id?: number; result?: unknown; error?: { message?: string } };
+      let msg: { id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: { message?: string } };
       try {
-        msg = JSON.parse(raw) as { id?: number; result?: unknown; error?: { message?: string } };
+        msg = JSON.parse(raw) as typeof msg;
       } catch {
         return;
+      }
+      if (typeof msg.method === "string") {
+        const hs = this.handlers.get(msg.method);
+        if (hs) for (const h of [...hs]) h(msg.params ?? {});
       }
       if (typeof msg.id !== "number") return;
       const p = this.pending.get(msg.id);
@@ -113,6 +120,18 @@ class Cdp {
     return res.result?.value as T;
   }
 
+  on(method: string, handler: CdpEventHandler): () => void {
+    let set = this.handlers.get(method);
+    if (!set) {
+      set = new Set();
+      this.handlers.set(method, set);
+    }
+    set.add(handler);
+    return () => {
+      set?.delete(handler);
+    };
+  }
+
   close(): void {
     try {
       this.ws.close();
@@ -155,7 +174,11 @@ export async function searchGooglePins(query: string, opts: GoogleSearchOptions 
   try {
     const command = chromiumCommand({ ...opts, __dir: dir, __port: port } as GoogleSearchOptions);
     if (process.env.SEA_PINTEREST_DEBUG) console.error("DEBUG spawn", command.cmd, command.args.join(" "));
-    proc = Bun.spawn([command.cmd, ...command.args], { stdout: "ignore", stderr: process.env.SEA_PINTEREST_DEBUG ? "inherit" : "ignore" });
+    proc = Bun.spawn([command.cmd, ...command.args], {
+      stdout: "ignore",
+      stderr: process.env.SEA_PINTEREST_DEBUG ? "inherit" : "ignore",
+      detached: true,
+    });
     await waitForDebug(port, 12000);
     const target = (await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: "PUT" }).then((r) =>
       r.json(),
@@ -164,6 +187,7 @@ export async function searchGooglePins(query: string, opts: GoogleSearchOptions 
     cdp = await Cdp.connect(target.webSocketDebuggerUrl);
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
+    await cdp.send("Network.enable");
 
     let url = `https://www.google.com/search?q=${encodeURIComponent(query)}&hl=en&gl=us&num=20`;
     if (opts.tbs) url += `&tbs=${encodeURIComponent(opts.tbs)}`;
@@ -273,18 +297,42 @@ export async function searchGooglePins(query: string, opts: GoogleSearchOptions 
       if (candidate.href.includes("pinterest.") && !candidate.href.includes("google.com")) {
         pin = extractPinUrl(candidate.href);
       } else {
-        cdp.send("Page.navigate", { url: candidate.href }, 18000).catch(() => {});
-        const navDeadline = Date.now() + 10000;
-        while (Date.now() < navDeadline) {
-          await sleep(450);
-          const loc = await cdp.eval<string>("location.href", 3000).catch(() => "");
-          if (!loc || loc.startsWith("https://www.google.com/search") || loc.startsWith("https://www.google.com/goto")) continue;
-          pin = extractPinUrl(loc);
-          if (pin) break;
-          if (loc.includes("google.com/sorry")) break;
-          if (loc.includes("/login")) break;
-          if (loc.includes("pinterest.")) break;
-        }
+        // 不等待 Pinterest 重型页面渲染：监听 Network 请求，拿到 Google goto 重定向后的第一个 Pinterest URL 即可。
+        let resolvePin: (v: string | null) => void = () => {};
+        const pinPromise = new Promise<string | null>((resolve) => {
+          resolvePin = resolve;
+        });
+        let settled = false;
+        const finish = (v: string | null): void => {
+          if (settled) return;
+          settled = true;
+          resolvePin(v);
+        };
+        const off = cdp.on("Network.requestWillBeSent", (params) => {
+          const req = params.request as { url?: string } | undefined;
+          const u = req?.url ?? "";
+          if (!u) return;
+          if (u.includes("google.com/sorry")) {
+            off();
+            finish(null);
+            return;
+          }
+          if (u.includes("pinterest.")) {
+            const extracted = extractPinUrl(u);
+            off();
+            finish(extracted);
+          }
+        });
+        const timer = setTimeout(() => {
+          off();
+          finish(null);
+        }, 6000);
+        cdp.send("Page.navigate", { url: candidate.href }, 10000).catch(() => {});
+        pin = await pinPromise;
+        clearTimeout(timer);
+        off();
+        cdp.send("Page.stopLoading").catch(() => {});
+        await sleep(120);
       }
       if (pin && !seen.has(pin)) {
         seen.add(pin);
@@ -298,9 +346,13 @@ export async function searchGooglePins(query: string, opts: GoogleSearchOptions 
     cdp?.close();
     if (proc) {
       try {
-        proc.kill();
+        process.kill(-proc.pid, "SIGKILL");
       } catch {
-        /* ignore */
+        try {
+          proc.kill("SIGKILL");
+        } catch {
+          /* ignore */
+        }
       }
     }
     await sleep(150);
