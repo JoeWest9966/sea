@@ -208,9 +208,9 @@ export function getJob(db: Database, id: number): Job | null {
   return (db.query("SELECT * FROM jobs WHERE id = ?").get(id) as Job | null) ?? null;
 }
 
-/** 当前保留的明细：运行中/排队 + 最近若干终态任务。 */
-export function listJobs(db: Database, limit = 60): Job[] {
-  return db.query("SELECT * FROM jobs ORDER BY id DESC LIMIT ?").all(limit) as Job[];
+/** 当前保留的明细：全部运行中/排队 + 最近 20 条终态（pruneJobs 保证总量很小）。 */
+export function listJobs(db: Database): Job[] {
+  return db.query("SELECT * FROM jobs ORDER BY id DESC").all() as Job[];
 }
 
 /** 当前（最近一次）运行的计数，供页面状态栏使用。 */

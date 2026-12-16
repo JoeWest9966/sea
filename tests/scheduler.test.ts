@@ -68,7 +68,9 @@ test("scheduler：并发数持久化 + 校验非法域名", async () => {
   const s = new Scheduler({ dbPath: db, commandFor: async () => "true", cwd: dir });
   try {
     s.setConcurrency(5);
+    s.setAuditorConcurrency(3);
     expect(s.getStatus().concurrency).toBe(5);
+    expect(s.getStatus().auditor_concurrency).toBe(3);
     expect(() => s.enqueue("blender", ["bad domain; rm -rf /"])).toThrow(/非法域名/);
     expect(() => s.enqueue("blender", [])).toThrow(/没有域名/);
   } finally {
@@ -77,6 +79,7 @@ test("scheduler：并发数持久化 + 校验非法域名", async () => {
   const s2 = new Scheduler({ dbPath: db, commandFor: async () => "true", cwd: dir });
   try {
     expect(s2.getStatus().concurrency).toBe(5);
+    expect(s2.getStatus().auditor_concurrency).toBe(3);
   } finally {
     s2.close();
     rmSync(dir, { recursive: true, force: true });
@@ -116,7 +119,7 @@ test("scheduler：HTTP API 状态 / 入队 / 并发 / 停止 / 命令读写", as
     const post = (p: string, body: unknown) =>
       fetch(`${base}${p}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
 
-    expect((await post("/api/concurrency", { concurrency: 3 })).status).toBe(200);
+    expect((await post("/api/concurrency", { concurrency: 3, auditor_concurrency: 2 })).status).toBe(200);
     const enq = await post("/api/jobs", { kind: "blender", domains: ["a.com"] });
     expect(enq.status).toBe(200);
     await waitFor(() => scheduler.getStatus().counts.done === 1);

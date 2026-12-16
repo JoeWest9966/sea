@@ -67,6 +67,7 @@ export interface PendingStatus {
 
 export interface Status {
   concurrency: number;
+  auditor_concurrency: number;
   counts: StatusCounts;
   running: number;
   active: boolean;
@@ -154,7 +155,9 @@ interface PendingState {
 export class Scheduler {
   readonly db: Database;
   private queue: number[] = [];
+  private queueKinds = new Map<number, Kind>();
   private running = new Map<number, ReturnType<typeof Bun.spawn> | null>();
+  private runningKinds = new Map<number, Kind>();
   private cancelled = new Set<number>();
   private commandFor: (kind: Kind) => Promise<string>;
   private sampleTranco: (opts: TrancoSampleOptions) => Promise<string[]>;
@@ -163,6 +166,7 @@ export class Scheduler {
   private pendingPollMs: number;
   private cwd: string;
   private concurrency: number;
+  private auditorConcurrency: number;
   private tranco: TrancoState | null = null;
   private pending: PendingState | null = null;
   private pendingTimer: ReturnType<typeof setTimeout> | null = null;
@@ -176,7 +180,8 @@ export class Scheduler {
     this.releasePending = opts.releasePending ?? remoteReleasePending;
     this.pendingPollMs = opts.pendingPollMs ?? 2000;
     this.cwd = opts.cwd ?? ROOT;
-    this.concurrency = this.readConcurrency();
+    this.concurrency = this.readConcurrency("concurrency", 2);
+    this.auditorConcurrency = this.readConcurrency("auditor_concurrency", 2);
 
     // 上次进程退出时没跑完的任务标记失败
     this.db
@@ -186,9 +191,9 @@ export class Scheduler {
     pruneJobs(this.db);
   }
 
-  private readConcurrency(): number {
-    const raw = Number(getSetting(this.db, "concurrency") ?? 2);
-    return Number.isInteger(raw) && raw >= 1 ? Math.min(raw, 32) : 2;
+  private readConcurrency(key: string, fallback: number): number {
+    const raw = Number(getSetting(this.db, key) ?? fallback);
+    return Number.isInteger(raw) && raw >= 1 ? Math.min(raw, 32) : fallback;
   }
 
   setConcurrency(n: number): number {
@@ -197,6 +202,27 @@ export class Scheduler {
     setSetting(this.db, "concurrency", String(this.concurrency));
     this.pump();
     return this.concurrency;
+  }
+
+  setAuditorConcurrency(n: number): number {
+    if (!Number.isInteger(n) || n < 1) throw new Error("auditor 并发数必须是 >= 1 的整数");
+    this.auditorConcurrency = Math.min(n, 32);
+    setSetting(this.db, "auditor_concurrency", String(this.auditorConcurrency));
+    this.pump();
+    return this.auditorConcurrency;
+  }
+
+  private inFlight(kind: Kind): number {
+    let n = 0;
+    for (const k of this.queueKinds.values()) if (k === kind) n += 1;
+    for (const k of this.runningKinds.values()) if (k === kind) n += 1;
+    return n;
+  }
+
+  private runningOf(kind: Kind): number {
+    let n = 0;
+    for (const k of this.runningKinds.values()) if (k === kind) n += 1;
+    return n;
   }
 
   enqueue(kind: Kind, domains: string[], runId?: number): number[] {
@@ -210,6 +236,7 @@ export class Scheduler {
     const ids = clean.map((d) => {
       const id = insertJob(this.db, kind, d, rid);
       this.queue.push(id);
+      this.queueKinds.set(id, kind);
       return id;
     });
     this.pump();
@@ -265,7 +292,7 @@ export class Scheduler {
   private async fillTranco(): Promise<number[]> {
     const t = this.tranco;
     if (!t?.active || t.fetching) return [];
-    const pending = this.queue.length + this.running.size;
+    const pending = this.inFlight("blender");
     const target = Math.max(2, this.concurrency * 2);
     if (pending >= target) return [];
     const batch = target - pending;
@@ -279,6 +306,7 @@ export class Scheduler {
         t.seen.add(d);
         const id = insertJob(this.db, "blender", d, t.runId);
         this.queue.push(id);
+        this.queueKinds.set(id, "blender");
         ids.push(id);
         t.enqueued += 1;
       }
@@ -348,8 +376,8 @@ export class Scheduler {
   private async fillPending(): Promise<number[]> {
     const p = this.pending;
     if (!p?.active || p.fetching || p.waiting) return [];
-    const pending = this.queue.length + this.running.size;
-    const target = Math.max(2, this.concurrency * 2);
+    const pending = this.inFlight("auditor");
+    const target = Math.max(2, this.auditorConcurrency * 2);
     if (pending >= target) return [];
     const batch = target - pending;
     p.fetching = true;
@@ -361,6 +389,7 @@ export class Scheduler {
         if (!validDomain(d)) continue;
         const id = insertJob(this.db, "auditor", d, p.runId);
         this.queue.push(id);
+        this.queueKinds.set(id, "auditor");
         ids.push(id);
         p.enqueued += 1;
       }
@@ -407,6 +436,7 @@ export class Scheduler {
       : null;
     return {
       concurrency: this.concurrency,
+      auditor_concurrency: this.auditorConcurrency,
       counts,
       running: this.running.size,
       active: this.running.size > 0 || this.queue.length > 0,
@@ -438,6 +468,7 @@ export class Scheduler {
 
     deleteQueuedJobs(this.db);
     this.queue = [];
+    this.queueKinds.clear();
     for (const [id, proc] of this.running) {
       const job = getJob(this.db, id);
       this.cancelled.add(id);
@@ -446,6 +477,7 @@ export class Scheduler {
       markFinished(this.db, id, "failed", null, "已停止", null);
     }
     this.running.clear();
+    this.runningKinds.clear();
     const run = currentRun(this.db);
     if (run && run.status === "running" && !this.tranco?.active && !this.pending?.active) {
       finishRun(this.db, run.id, "stopped");
@@ -478,12 +510,35 @@ export class Scheduler {
     this.pumpJobs();
   }
 
+  private canRun(kind: Kind): boolean {
+    return this.runningOf(kind) < (kind === "auditor" ? this.auditorConcurrency : this.concurrency);
+  }
+
   private pumpJobs(): void {
-    while (this.running.size < this.concurrency && this.queue.length > 0) {
-      const id = this.queue.shift()!;
+    for (;;) {
+      let pick = -1;
+      // auditor 优先占自己的槽位，避免被 blender 队列挡住
+      for (const prefer of ["auditor", "blender"] as Kind[]) {
+        if (!this.canRun(prefer)) continue;
+        const idx = this.queue.findIndex((id) => this.queueKinds.get(id) === prefer);
+        if (idx >= 0) {
+          pick = idx;
+          break;
+        }
+      }
+      if (pick < 0) break;
+      const id = this.queue.splice(pick, 1)[0]!;
+      const kind = this.queueKinds.get(id);
+      this.queueKinds.delete(id);
       const job = getJob(this.db, id);
       if (!job || job.status !== "queued") continue;
+      if (kind && !this.canRun(kind)) {
+        this.queue.push(id);
+        this.queueKinds.set(id, kind);
+        break;
+      }
       this.running.set(id, null); // 先占位，避免 await 期间超并发
+      this.runningKinds.set(id, job.kind);
       void this.runJob(job);
     }
   }
@@ -503,6 +558,7 @@ export class Scheduler {
       });
     } catch (err) {
       this.running.delete(job.id);
+      this.runningKinds.delete(job.id);
       if (this.closed) return;
       markFinished(this.db, job.id, "failed", null, err instanceof Error ? err.message : String(err), null);
       this.releaseAuditor(job);
@@ -514,6 +570,7 @@ export class Scheduler {
     if (this.cancelled.has(job.id)) {
       proc.kill("SIGTERM");
       this.running.delete(job.id);
+      this.runningKinds.delete(job.id);
       this.releaseAuditor(job);
       this.pump();
       return;
@@ -534,6 +591,7 @@ export class Scheduler {
       }
     } finally {
       this.running.delete(job.id);
+      this.runningKinds.delete(job.id);
       this.releaseAuditor(job);
       if (!this.closed) {
         this.maybeFinishRun();

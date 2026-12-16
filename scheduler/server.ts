@@ -88,10 +88,17 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
           return json({ ok: true, ids, status: scheduler.getStatus() });
         }
         if (req.method === "POST" && pathname === "/api/concurrency") {
-          const body = (await req.json()) as { concurrency?: unknown };
-          const n = Number(body.concurrency);
-          const concurrency = scheduler.setConcurrency(n);
-          return json({ ok: true, concurrency });
+          const body = (await req.json()) as { concurrency?: unknown; auditor_concurrency?: unknown };
+          if (body.concurrency === undefined && body.auditor_concurrency === undefined) {
+            return json({ error: "需要 concurrency 或 auditor_concurrency" }, 422);
+          }
+          if (body.concurrency !== undefined) scheduler.setConcurrency(Number(body.concurrency));
+          if (body.auditor_concurrency !== undefined) scheduler.setAuditorConcurrency(Number(body.auditor_concurrency));
+          return json({
+            ok: true,
+            concurrency: scheduler.getStatus().concurrency,
+            auditor_concurrency: scheduler.getStatus().auditor_concurrency,
+          });
         }
         if (req.method === "POST" && pathname === "/api/stop") {
           scheduler.stop();

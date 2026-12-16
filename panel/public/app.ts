@@ -36,6 +36,7 @@ interface PendingStatus {
 
 interface SchedulerStatus {
   concurrency: number;
+  auditor_concurrency: number;
   counts: { queued: number; running: number; done: number; failed: number };
   running: number;
   active: boolean;
@@ -123,6 +124,7 @@ function fmtDuration(job: Job): string {
 function setupScheduler(): void {
   const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
   const concurrency = $<HTMLInputElement>("concurrency");
+  const auditorConcurrency = $<HTMLInputElement>("auditor-concurrency");
   const kind = $<HTMLSelectElement>("kind");
   const source = $<HTMLSelectElement>("source");
   const domainsField = $<HTMLElement>("domains-field");
@@ -154,6 +156,7 @@ function setupScheduler(): void {
   }
 
   let concurrencyTouched = false;
+  let auditorConcurrencyTouched = false;
 
   const trancoOption = source.querySelector<HTMLOptionElement>('option[value="tranco"]')!;
   const pendingOption = source.querySelector<HTMLOptionElement>('option[value="audit_pending"]')!;
@@ -226,9 +229,12 @@ function setupScheduler(): void {
           ? ` · 待判定错误：${s.pending.error}`
           : "";
       statusLine.textContent =
-        `并发 ${s.concurrency} · 运行 ${s.counts.running} · 排队 ${s.counts.queued} · 完成 ${s.counts.done} · 失败 ${s.counts.failed}${tranco}${pending}`;
+        `并发 blender ${s.concurrency} / auditor ${s.auditor_concurrency} · 运行 ${s.counts.running} · 排队 ${s.counts.queued} · 完成 ${s.counts.done} · 失败 ${s.counts.failed}${tranco}${pending}`;
       if (!concurrencyTouched && document.activeElement !== concurrency) {
         concurrency.value = String(s.concurrency);
+      }
+      if (!auditorConcurrencyTouched && document.activeElement !== auditorConcurrency) {
+        auditorConcurrency.value = String(s.auditor_concurrency);
       }
       renderLists(s.jobs);
     } catch (err) {
@@ -248,13 +254,16 @@ function setupScheduler(): void {
 
   $("save-concurrency").addEventListener("click", async () => {
     try {
-      const n = Number(concurrency.value);
-      const res = await api<{ concurrency: number }>("/concurrency", {
+      const res = await api<{ concurrency: number; auditor_concurrency: number }>("/concurrency", {
         method: "POST",
-        body: JSON.stringify({ concurrency: n }),
+        body: JSON.stringify({
+          concurrency: Number(concurrency.value),
+          auditor_concurrency: Number(auditorConcurrency.value),
+        }),
       });
       concurrencyTouched = false;
-      say(`并发已设为 ${res.concurrency}`);
+      auditorConcurrencyTouched = false;
+      say(`并发已设为 blender ${res.concurrency} / auditor ${res.auditor_concurrency}`);
       await refresh();
     } catch (err) {
       say(err instanceof Error ? err.message : String(err));
