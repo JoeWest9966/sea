@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Scheduler } from "../scheduler/runner.ts";
@@ -399,5 +399,54 @@ test("scheduler：命令配置文件可读写", async () => {
     expect(await loadCommand("blender")).toBe("echo {domain}");
   } finally {
     await saveCommand("blender", original);
+  }
+});
+
+test("config：auditor 命令从 piforme 模板同步，断开时回退本地", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "sea-cmd-"));
+  const prevDir = process.env.SEA_COMMANDS_DIR;
+  const prevApi = process.env.PIFORME_API;
+  const mock = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    fetch() {
+      return Response.json({
+        ok: true,
+        data: {
+          templates: [
+            {
+              id: "sea-auditor",
+              name: "sea-auditor",
+              command:
+                "cd '/var/项目/sea' && pi -p --provider subq --model subq-savant-latest --thinking high --no-session -n sea-auditor '用 sea-auditor 技能判定这个域名：$1'",
+              problem: null,
+              archived: false,
+            },
+          ],
+        },
+      });
+    },
+  });
+  process.env.SEA_COMMANDS_DIR = dir;
+  process.env.PIFORME_API = `http://127.0.0.1:${mock.port}`;
+  try {
+    const cmd = await loadCommand("auditor");
+    expect(cmd).toContain("--provider subq --model subq-savant-latest");
+    expect(cmd).toContain("env -u PI_SESSION_FILE");
+    expect(cmd).toContain("用 sea-auditor 技能判定这个域名：{domain}");
+    expect(cmd).not.toContain("$1");
+    const saved = JSON.parse(readFileSync(join(dir, "auditor.json"), "utf-8")) as { command: string };
+    expect(saved.command).toBe(cmd);
+
+    process.env.PIFORME_API = "http://127.0.0.1:1";
+    const fallback = await loadCommand("auditor");
+    expect(fallback).toBe(cmd);
+  } finally {
+    mock.stop(true);
+    if (prevDir === undefined) delete process.env.SEA_COMMANDS_DIR;
+    else process.env.SEA_COMMANDS_DIR = prevDir;
+    if (prevApi === undefined) delete process.env.PIFORME_API;
+    else process.env.PIFORME_API = prevApi;
+    rmSync(dir, { recursive: true, force: true });
   }
 });
