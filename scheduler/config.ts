@@ -28,6 +28,44 @@ export function adaptTemplateCommand(command: string): string {
   return c;
 }
 
+/** 把本机模板命令包成 SSH 到 999 执行的 auditor 命令（cwd 改 /opt/sea，带 SEA_DB，SSH 连接复用+重试）。 */
+export function toRemoteAuditorCommand(localCommand: string): string {
+  let remote = localCommand;
+  remote = remote.replace(
+    /cd\s+(?:'\/var\/项目\/sea\/?'|"\/var\/项目\/sea\/?"|\/var\/项目\/sea\/?)\s*&&\s*/,
+    "cd '/opt/sea' && ",
+  );
+  if (!remote.startsWith("cd '/opt/sea'")) remote = `cd '/opt/sea' && ${remote}`;
+
+  if (/\benv\s+-u\b/.test(remote)) {
+    remote = remote.replace(/\benv\s+-u\b/, "SEA_DB=/opt/sea/data/sea.db env -u");
+  } else if (/&&\s*pi(?=\s)/.test(remote)) {
+    remote = remote.replace(/&&\s*pi(?=\s)/, "&& SEA_DB=/opt/sea/data/sea.db pi");
+  } else if (/^SEA_DB=/.test(remote) === false) {
+    remote = `SEA_DB=/opt/sea/data/sea.db ${remote}`;
+  }
+
+  const key = process.env.SEA_SSH_KEY ?? "/root/.ssh/sea_9996696";
+  const port = process.env.SEA_SSH_PORT ?? "9551";
+  const host = process.env.SEA_SSH_HOST ?? "root@152.53.165.119";
+  const sshOpts = [
+    `-i ${key}`,
+    "-o IdentitiesOnly=yes",
+    "-o BatchMode=yes",
+    "-o StrictHostKeyChecking=no",
+    "-o ConnectTimeout=10",
+    "-o ConnectionAttempts=2",
+    "-o ServerAliveInterval=5",
+    "-o ServerAliveCountMax=3",
+    "-o ControlMaster=auto",
+    "-o ControlPath=/tmp/sea-ssh-%r-%h-%p",
+    "-o ControlPersist=120",
+    `-p ${port}`,
+  ].join(" ");
+  const quoted = shellQuote(remote);
+  return `for i in 1 2 3; do ssh ${sshOpts} ${host} ${quoted}; code=$?; [ "$code" -eq 0 ] && exit 0; [ "$code" -ne 255 ] && exit "$code"; sleep $((i*2)); done; exit 255`;
+}
+
 interface PiformeTemplateRow {
   id?: string;
   name?: string;
@@ -53,7 +91,7 @@ async function fetchPiformeAuditorCommand(): Promise<string | null> {
     );
     if (!row?.command || row.problem) return null;
     const adapted = adaptTemplateCommand(row.command);
-    return adapted.includes("{domain}") ? adapted : null;
+    return adapted.includes("{domain}") ? toRemoteAuditorCommand(adapted) : null;
   } catch {
     return null;
   }
