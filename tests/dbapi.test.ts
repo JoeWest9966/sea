@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openDb } from "../blender/store.ts";
@@ -26,7 +26,9 @@ function addPage(file: string, row: { url: string; domain: string; fingerprint?:
 
 test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
   const { dir, file } = tempDb();
-  const server = startDbApiServer({ dbPath: file, token: "secret", port: 0, hostname: "127.0.0.1" });
+  const csv = join(dir, "tranco.csv");
+  writeFileSync(csv, "1,a.com\n2,b.com\n3,c.com\n4,d.com\n5,e.com\n");
+  const server = startDbApiServer({ dbPath: file, token: "secret", port: 0, hostname: "127.0.0.1", trancoCsv: csv });
   try {
     const base = `http://127.0.0.1:${server.port}`;
     const post = (path: string, body: unknown, token = "secret") =>
@@ -125,6 +127,15 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       reason: "x",
     });
     expect(badVerdict.status).toBe(422);
+
+    // Tranco 采样：排除前 2 名（a,b），排除库里已有（a.com, b.com 已在 pages，再加 d.com 进 pages）
+    addPage(file, { url: "https://d.com", domain: "d.com" });
+    const sampled = (await (
+      await post("/api/tranco/sample", { exclude_top: 2, count: 10, exclude: ["e.com"] })
+    ).json()) as { domains: string[] };
+    expect(sampled.domains).toEqual(["c.com"]);
+    const badTop = await post("/api/tranco/sample", { exclude_top: -1, count: 1 });
+    expect(badTop.status).toBe(422);
   } finally {
     server.stop(true);
     rmSync(dir, { recursive: true, force: true });

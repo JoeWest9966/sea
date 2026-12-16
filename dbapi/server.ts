@@ -5,7 +5,8 @@
  */
 
 import { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { dbPath, loadConfig } from "../blender/config.ts";
 
@@ -18,6 +19,36 @@ export interface DbApiOptions {
   token?: string;
   port?: number;
   hostname?: string;
+  trancoCsv?: string;
+}
+
+interface TrancoCache {
+  file: string;
+  excludeTop: number;
+  mtimeMs: number;
+  domains: string[];
+}
+
+let trancoCache: TrancoCache | null = null;
+
+async function loadTrancoDomains(file: string, excludeTop: number): Promise<string[]> {
+  if (!existsSync(file)) throw new Error(`tranco 文件不存在: ${file}`);
+  const stat = statSync(file);
+  if (trancoCache && trancoCache.file === file && trancoCache.excludeTop === excludeTop && trancoCache.mtimeMs === stat.mtimeMs) {
+    return trancoCache.domains;
+  }
+  const domains: string[] = [];
+  const rl = createInterface({ input: createReadStream(file, "utf-8"), crlfDelay: Infinity });
+  for await (const line of rl) {
+    const i = line.indexOf(",");
+    if (i <= 0) continue;
+    const rank = Number(line.slice(0, i));
+    if (!Number.isFinite(rank) || rank <= excludeTop) continue;
+    const domain = line.slice(i + 1).trim().toLowerCase();
+    if (domain) domains.push(domain);
+  }
+  trancoCache = { file, excludeTop, mtimeMs: stat.mtimeMs, domains };
+  return domains;
 }
 
 interface PageRow {
@@ -185,6 +216,7 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
   if (!token) throw new Error("dbapi: 缺少 token（SEA_DBAPI_TOKEN 或 dbapi.token 文件）");
   const hostname = opts.hostname ?? "0.0.0.0";
   const port = opts.port ?? Number(process.env.SEA_DBAPI_PORT ?? 8110);
+  const trancoCsv = opts.trancoCsv ?? process.env.SEA_TRANCO_CSV ?? join(dirname(dbFile), "tranco_Q2ZV4.csv");
 
   return Bun.serve({
     hostname,
@@ -212,6 +244,38 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
           } finally {
             db.close();
           }
+        }
+
+        if (req.method === "POST" && pathname === "/api/tranco/sample") {
+          const body = (await req.json()) as { exclude_top?: unknown; count?: unknown; exclude?: unknown };
+          const excludeTop = Number(body.exclude_top ?? 100000);
+          if (!Number.isInteger(excludeTop) || excludeTop < 0) return json({ error: "exclude_top 必须是非负整数" }, 422);
+          const count = Number(body.count ?? 10);
+          if (!Number.isInteger(count) || count < 1 || count > 10000) {
+            return json({ error: "count 必须是 1–10000 的整数" }, 422);
+          }
+          const excludeList = Array.isArray(body.exclude) ? body.exclude.map((d) => String(d).trim().toLowerCase()) : [];
+
+          const all = await loadTrancoDomains(trancoCsv, excludeTop);
+          const db = openDb(dbFile);
+          let existing: string[] = [];
+          try {
+            const rows = db.query("SELECT domain FROM pages WHERE domain IS NOT NULL").all() as { domain: string }[];
+            existing = rows.map((r) => r.domain.toLowerCase());
+          } finally {
+            db.close();
+          }
+          const blocked = new Set<string>([...existing, ...excludeList]);
+          const picked: string[] = [];
+          const pickedSet = new Set<string>();
+          const maxAttempts = Math.min(all.length * 2, count * 100 + 1000);
+          for (let attempts = 0; picked.length < count && attempts < maxAttempts; attempts += 1) {
+            const d = all[Math.floor(Math.random() * all.length)];
+            if (!d || blocked.has(d) || pickedSet.has(d)) continue;
+            picked.push(d);
+            pickedSet.add(d);
+          }
+          return json({ domains: picked });
         }
 
         if (req.method === "POST" && pathname === "/api/audit/next") {

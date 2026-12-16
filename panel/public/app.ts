@@ -18,11 +18,20 @@ interface Job {
   finished_at: string | null;
 }
 
+interface TrancoStatus {
+  active: boolean;
+  exclude_top: number;
+  limit: number | null;
+  enqueued: number;
+  error: string | null;
+}
+
 interface SchedulerStatus {
   concurrency: number;
   counts: { queued: number; running: number; done: number; failed: number };
   running: number;
   active: boolean;
+  tranco: TrancoStatus | null;
   jobs: Job[];
 }
 
@@ -106,6 +115,11 @@ function setupScheduler(): void {
   const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
   const concurrency = $<HTMLInputElement>("concurrency");
   const kind = $<HTMLSelectElement>("kind");
+  const source = $<HTMLSelectElement>("source");
+  const domainsField = $<HTMLElement>("domains-field");
+  const trancoFields = $<HTMLElement>("tranco-fields");
+  const excludeTop = $<HTMLInputElement>("exclude-top");
+  const limit = $<HTMLInputElement>("limit");
   const domains = $<HTMLTextAreaElement>("domains");
   const msg = $<HTMLParagraphElement>("msg");
   const statusLine = $<HTMLSpanElement>("status-line");
@@ -128,6 +142,17 @@ function setupScheduler(): void {
   }
 
   let concurrencyTouched = false;
+
+  function syncSource(): void {
+    if (kind.value === "auditor") source.value = "list";
+    const tranco = source.value === "tranco" && kind.value === "blender";
+    domainsField.hidden = tranco;
+    trancoFields.hidden = !tranco;
+    source.disabled = kind.value === "auditor";
+  }
+  kind.addEventListener("change", syncSource);
+  source.addEventListener("change", syncSource);
+  syncSource();
 
   function renderJobs(jobs: Job[]): void {
     jobsBody.replaceChildren();
@@ -165,8 +190,13 @@ function setupScheduler(): void {
   async function refresh(): Promise<void> {
     try {
       const s = await api<SchedulerStatus>("/status");
+      const tranco = s.tranco?.active
+        ? ` · Tranco 无限运行中（已入队 ${s.tranco.enqueued}）`
+        : s.tranco?.error
+          ? ` · Tranco 错误：${s.tranco.error}`
+          : "";
       statusLine.textContent =
-        `并发 ${s.concurrency} · 运行 ${s.counts.running} · 排队 ${s.counts.queued} · 完成 ${s.counts.done} · 失败 ${s.counts.failed}`;
+        `并发 ${s.concurrency} · 运行 ${s.counts.running} · 排队 ${s.counts.queued} · 完成 ${s.counts.done} · 失败 ${s.counts.failed}${tranco}`;
       if (!concurrencyTouched && document.activeElement !== concurrency) {
         concurrency.value = String(s.concurrency);
       }
@@ -203,6 +233,26 @@ function setupScheduler(): void {
 
   $("start").addEventListener("click", async () => {
     try {
+      if (source.value === "tranco" && kind.value === "blender") {
+        const exclude = Number(excludeTop.value);
+        const rawLimit = limit.value.trim();
+        const res = await api<{ ids: number[] }>("/jobs", {
+          method: "POST",
+          body: JSON.stringify({
+            kind: "blender",
+            source: "tranco",
+            exclude_top: exclude,
+            limit: rawLimit === "" ? null : Number(rawLimit),
+          }),
+        });
+        say(
+          rawLimit === "" || Number(rawLimit) === 0
+            ? `Tranco 无限任务已启动（首批 ${res.ids.length} 个）`
+            : `已加入 ${res.ids.length} 个 Tranco 随机任务`,
+        );
+        await refresh();
+        return;
+      }
       const list = domains.value.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
       if (list.length === 0) {
         say("请先填域名");

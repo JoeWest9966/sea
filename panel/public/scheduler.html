@@ -38,10 +38,27 @@
             <option value="auditor">auditor 判定</option>
           </select>
         </label>
-        <label class="field field--grow">
+        <label class="field">
+          <span>来源</span>
+          <select id="source">
+            <option value="list">指定域名</option>
+            <option value="tranco">Tranco 随机（排除前 N + 库里已有）</option>
+          </select>
+        </label>
+        <label class="field field--grow" id="domains-field">
           <span>域名（每行一个）</span>
           <textarea id="domains" rows="4" placeholder="akerun.com&#10;whatstheid.com"></textarea>
         </label>
+        <div class="field tranco-fields" id="tranco-fields" hidden>
+          <label class="field">
+            <span>排除前 N 名</span>
+            <input id="exclude-top" type="number" min="0" step="1" value="100000">
+          </label>
+          <label class="field">
+            <span>数量（留空或 0 = 无限直到停止）</span>
+            <input id="limit" type="number" min="0" step="1" placeholder="留空 = 无限">
+          </label>
+        </div>
         <button id="start" class="btn btn--primary">启动</button>
       </div>
       <p id="msg" class="msg" role="status"></p>

@@ -34,9 +34,27 @@ export function startSchedulerServer(opts: SchedulerServerOptions = {}) {
           return json(scheduler.getStatus());
         }
         if (req.method === "POST" && pathname === "/api/jobs") {
-          const body = (await req.json()) as { kind?: unknown; domains?: unknown; domain?: unknown };
+          const body = (await req.json()) as {
+            kind?: unknown;
+            domains?: unknown;
+            domain?: unknown;
+            source?: unknown;
+            exclude_top?: unknown;
+            limit?: unknown;
+          };
           const kind = body.kind;
           if (!isKind(kind)) return json({ error: "kind 必须是 blender 或 auditor" }, 422);
+          if (body.source === "tranco") {
+            if (kind !== "blender") return json({ error: "Tranco 随机采样只支持 blender" }, 422);
+            const excludeTop = Number(body.exclude_top ?? 100000);
+            const rawLimit = body.limit;
+            const limit =
+              rawLimit === null || rawLimit === undefined || rawLimit === "" || Number(rawLimit) === 0
+                ? null
+                : Number(rawLimit);
+            const ids = await scheduler.startTranco({ excludeTop, limit });
+            return json({ ok: true, ids, status: scheduler.getStatus() });
+          }
           let domains: string[];
           if (Array.isArray(body.domains)) domains = body.domains.map(String);
           else if (typeof body.domain === "string") domains = [body.domain];

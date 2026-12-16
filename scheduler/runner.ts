@@ -13,12 +13,29 @@ import {
   type StatusCounts,
 } from "./db.ts";
 import { isKind, loadCommand, ROOT, validDomain, type Kind } from "./config.ts";
+import { loadRemoteDb } from "../shared/remote.ts";
+
+export interface TrancoSampleOptions {
+  excludeTop: number;
+  count: number;
+  exclude: string[];
+}
 
 export interface SchedulerOptions {
   dbPath: string;
   /** 测试可注入；默认读 scheduler/<kind>.json */
   commandFor?: (kind: Kind) => Promise<string>;
+  /** 测试可注入；默认调远程 dbapi 的 /api/tranco/sample */
+  sampleTranco?: (opts: TrancoSampleOptions) => Promise<string[]>;
   cwd?: string;
+}
+
+export interface TrancoStatus {
+  active: boolean;
+  exclude_top: number;
+  limit: number | null;
+  enqueued: number;
+  error: string | null;
 }
 
 export interface Status {
@@ -26,7 +43,33 @@ export interface Status {
   counts: StatusCounts;
   running: number;
   active: boolean;
+  tranco: TrancoStatus | null;
   jobs: Job[];
+}
+
+async function remoteSampleTranco(opts: TrancoSampleOptions): Promise<string[]> {
+  const remote = loadRemoteDb();
+  if (!remote) throw new Error("未配置远程 dbapi（data/remote.json），无法从 Tranco 采样");
+  const res = await fetch(`${remote.url}/api/tranco/sample`, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${remote.token}` },
+    body: JSON.stringify({ exclude_top: opts.excludeTop, count: opts.count, exclude: opts.exclude }),
+    signal: AbortSignal.timeout(30000),
+  });
+  const data = (await res.json().catch(() => ({}))) as { domains?: unknown; error?: string };
+  if (!res.ok) throw new Error(data.error ?? `dbapi HTTP ${res.status}`);
+  if (!Array.isArray(data.domains)) throw new Error("dbapi 返回的 domains 不合法");
+  return data.domains.map(String);
+}
+
+interface TrancoState {
+  active: boolean;
+  excludeTop: number;
+  limit: number | null;
+  enqueued: number;
+  seen: Set<string>;
+  fetching: boolean;
+  error: string | null;
 }
 
 export class Scheduler {
@@ -35,12 +78,15 @@ export class Scheduler {
   private running = new Map<number, ReturnType<typeof Bun.spawn> | null>();
   private cancelled = new Set<number>();
   private commandFor: (kind: Kind) => Promise<string>;
+  private sampleTranco: (opts: TrancoSampleOptions) => Promise<string[]>;
   private cwd: string;
   private concurrency: number;
+  private tranco: TrancoState | null = null;
 
   constructor(opts: SchedulerOptions) {
     this.db = openSchedulerDb(opts.dbPath);
     this.commandFor = opts.commandFor ?? loadCommand;
+    this.sampleTranco = opts.sampleTranco ?? remoteSampleTranco;
     this.cwd = opts.cwd ?? ROOT;
     this.concurrency = this.readConcurrency();
 
@@ -79,18 +125,86 @@ export class Scheduler {
     return ids;
   }
 
+  /** Tranco 随机采样：limit=null 表示无限（直到 stop）。 */
+  async startTranco(opts: { excludeTop: number; limit: number | null }): Promise<number[]> {
+    const excludeTop = opts.excludeTop;
+    if (!Number.isInteger(excludeTop) || excludeTop < 0) throw new Error("排除前 N 名必须是非负整数");
+    const limit = opts.limit;
+    if (limit !== null && (!Number.isInteger(limit) || limit < 1)) throw new Error("数量必须是 >= 1 的整数，或留空表示无限");
+    if (this.tranco?.active) throw new Error("已有 Tranco 无限任务运行中，请先停止");
+
+    if (limit !== null) {
+      if (limit > 10000) throw new Error("单次数量最多 10000");
+      const domains = await this.sampleTranco({ excludeTop, count: limit, exclude: [] });
+      return this.enqueue("blender", domains);
+    }
+
+    this.tranco = {
+      active: true,
+      excludeTop,
+      limit: null,
+      enqueued: 0,
+      seen: new Set<string>(),
+      fetching: false,
+      error: null,
+    };
+    const ids = await this.fillTranco();
+    return ids;
+  }
+
+  private async fillTranco(): Promise<number[]> {
+    const t = this.tranco;
+    if (!t?.active || t.fetching) return [];
+    const pending = this.queue.length + this.running.size;
+    const target = Math.max(2, this.concurrency * 2);
+    if (pending >= target) return [];
+    const batch = target - pending;
+    t.fetching = true;
+    const ids: number[] = [];
+    try {
+      const domains = await this.sampleTranco({ excludeTop: t.excludeTop, count: batch, exclude: [...t.seen] });
+      if (!t.active) return ids;
+      for (const d of domains) {
+        if (!validDomain(d) || t.seen.has(d)) continue;
+        t.seen.add(d);
+        const id = insertJob(this.db, "blender", d);
+        this.queue.push(id);
+        ids.push(id);
+        t.enqueued += 1;
+      }
+    } catch (err) {
+      t.error = err instanceof Error ? err.message : String(err);
+      t.active = false;
+    } finally {
+      t.fetching = false;
+      this.pump();
+    }
+    return ids;
+  }
+
   getStatus(): Status {
     const counts = countByStatus(this.db);
+    const tranco = this.tranco
+      ? {
+          active: this.tranco.active,
+          exclude_top: this.tranco.excludeTop,
+          limit: this.tranco.limit,
+          enqueued: this.tranco.enqueued,
+          error: this.tranco.error,
+        }
+      : null;
     return {
       concurrency: this.concurrency,
       counts,
       running: this.running.size,
       active: this.running.size > 0 || this.queue.length > 0,
+      tranco,
       jobs: listJobs(this.db),
     };
   }
 
   stop(): void {
+    if (this.tranco) this.tranco.active = false;
     for (const id of this.queue) {
       this.db.query("DELETE FROM jobs WHERE id = ? AND status = 'queued'").run(id);
     }
@@ -109,6 +223,7 @@ export class Scheduler {
   }
 
   private pump(): void {
+    if (this.tranco?.active) void this.fillTranco();
     while (this.running.size < this.concurrency && this.queue.length > 0) {
       const id = this.queue.shift()!;
       const job = getJob(this.db, id);

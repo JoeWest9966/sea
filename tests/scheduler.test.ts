@@ -150,6 +150,42 @@ test("scheduler：HTTP API 状态 / 入队 / 并发 / 停止 / 命令读写", as
   }
 });
 
+test("scheduler：Tranco 指定数量 + 无限运行直到停止", async () => {
+  const { dir, db } = tmp();
+  let calls = 0;
+  const s = new Scheduler({
+    dbPath: db,
+    commandFor: async () => "echo {domain}",
+    cwd: dir,
+    sampleTranco: async ({ count, exclude }) => {
+      calls += 1;
+      return Array.from({ length: count }, (_, i) => `t${calls}-${exclude.length}-${i}.com`);
+    },
+  });
+  try {
+    s.setConcurrency(1);
+    const ids = await s.startTranco({ excludeTop: 100000, limit: 3 });
+    expect(ids).toHaveLength(3);
+    await waitFor(() => s.getStatus().counts.done === 3);
+    expect(s.getStatus().tranco).toBeNull();
+
+    // 无限模式：持续补队列，stop 后停止
+    const first = await s.startTranco({ excludeTop: 100000, limit: null });
+    expect(first.length).toBeGreaterThan(0);
+    await waitFor(() => s.getStatus().counts.done >= 5);
+    const running = s.getStatus();
+    expect(running.tranco?.active).toBe(true);
+    s.stop();
+    const stopped = s.getStatus();
+    expect(stopped.tranco?.active).toBe(false);
+    expect(stopped.counts.running).toBe(0);
+    expect(stopped.counts.queued).toBe(0);
+  } finally {
+    s.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test("scheduler：命令配置文件可读写", async () => {
   const original = await loadCommand("blender");
   try {

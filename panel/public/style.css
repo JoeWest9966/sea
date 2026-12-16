@@ -384,3 +384,10 @@ code {
   white-space: nowrap;
   color: #b3261e;
 }
+
+[hidden] { display: none !important; }
+.tranco-fields {
+  display: flex;
+  gap: 12px;
+  align-items: flex-end;
+}
