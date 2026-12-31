@@ -28,49 +28,6 @@ export function adaptTemplateCommand(command: string): string {
   return c;
 }
 
-/**
- * 把本机模板命令包成 SSH 到 Debian13 执行的 auditor 命令。
- * DB 仍留在 999：cwd 改 /opt/sea，用 SEA_REMOTE_CONFIG 指向 999 dbapi 配置（不设 SEA_DB）。
- */
-export function toRemoteAuditorCommand(localCommand: string): string {
-  let remote = localCommand;
-  remote = remote.replace(
-    /cd\s+(?:'\/var\/项目\/sea\/?'|"\/var\/项目\/sea\/?"|\/var\/项目\/sea\/?)\s*&&\s*/,
-    "cd '/opt/sea' && ",
-  );
-  if (!remote.startsWith("cd '/opt/sea'")) remote = `cd '/opt/sea' && ${remote}`;
-
-  remote = remote.replace(/\bSEA_DB=[^\s]+\s+/, "");
-  if (/\benv\s+-u\b/.test(remote)) {
-    remote = remote.replace(/\benv\s+-u\b/, "SEA_REMOTE_CONFIG=/opt/sea/data/remote.json env -u");
-  } else if (/&&\s*pi(?=\s)/.test(remote)) {
-    remote = remote.replace(/&&\s*pi(?=\s)/, "&& SEA_REMOTE_CONFIG=/opt/sea/data/remote.json pi");
-  } else if (/^SEA_REMOTE_CONFIG=/.test(remote) === false) {
-    remote = `SEA_REMOTE_CONFIG=/opt/sea/data/remote.json ${remote}`;
-  }
-
-  const key = process.env.SEA_AUDITOR_SSH_KEY ?? process.env.SEA_SSH_KEY ?? "/root/.ssh/sea_debian13";
-  const port = process.env.SEA_AUDITOR_SSH_PORT ?? process.env.SEA_SSH_PORT ?? "22";
-  const host = process.env.SEA_AUDITOR_SSH_HOST ?? process.env.SEA_SSH_HOST ?? "root@100.114.84.54";
-  const sshOpts = [
-    `-i ${key}`,
-    "-o IdentitiesOnly=yes",
-    "-o BatchMode=yes",
-    "-o StrictHostKeyChecking=no",
-    "-o ConnectTimeout=10",
-    "-o ConnectionAttempts=2",
-    "-o ServerAliveInterval=5",
-    "-o ServerAliveCountMax=3",
-    "-o ControlMaster=auto",
-    "-o ControlPath=/tmp/sea-ssh-%r-%h-%p",
-    "-o ControlPersist=120",
-    "-o KexAlgorithms=curve25519-sha256",
-    `-p ${port}`,
-  ].join(" ");
-  const quoted = shellQuote(remote);
-  return `for i in 1 2 3; do ssh ${sshOpts} ${host} ${quoted}; code=$?; [ "$code" -eq 0 ] && exit 0; [ "$code" -ne 255 ] && exit "$code"; sleep $((i*2)); done; exit 255`;
-}
-
 interface PiformeTemplateRow {
   id?: string;
   name?: string;
@@ -96,7 +53,7 @@ async function fetchPiformeAuditorCommand(): Promise<string | null> {
     );
     if (!row?.command || row.problem) return null;
     const adapted = adaptTemplateCommand(row.command);
-    return adapted.includes("{domain}") ? toRemoteAuditorCommand(adapted) : null;
+    return adapted.includes("{domain}") ? adapted : null;
   } catch {
     return null;
   }
@@ -139,6 +96,3 @@ export function validDomain(s: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(s);
 }
 
-export function shellQuote(s: string): string {
-  return `'${s.replace(/'/g, `'\\''`)}'`;
-}

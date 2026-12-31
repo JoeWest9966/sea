@@ -441,16 +441,10 @@ test("config：auditor 命令从 piforme 模板同步，断开时回退本地", 
     const cmd = await loadCommand("auditor");
     expect(cmd).toContain("--provider subq --model subq-savant-latest");
     expect(cmd).toContain("env -u PI_SESSION_FILE");
-    expect(cmd).toContain("/opt/sea");
-    expect(cmd).toContain("SEA_REMOTE_CONFIG=/opt/sea/data/remote.json");
-    expect(cmd).not.toContain("SEA_DB=");
-    expect(cmd).toContain("ssh ");
-    expect(cmd).toContain("root@100.114.84.54");
-    expect(cmd).toContain("/root/.ssh/sea_debian13");
-    expect(cmd).toContain("KexAlgorithms=curve25519-sha256");
+    expect(cmd).toContain("cd '/var/项目/sea'");
+    expect(cmd).not.toContain("ssh ");
     expect(cmd).toContain("用 sea-auditor 技能判定这个域名：{domain}");
     expect(cmd).not.toContain("$1");
-    expect(cmd).not.toContain("/var/项目/sea");
     const saved = JSON.parse(readFileSync(join(dir, "auditor.json"), "utf-8")) as { command: string };
     expect(saved.command).toBe(cmd);
 
