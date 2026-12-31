@@ -447,6 +447,7 @@ test("config：auditor 命令从 piforme 模板同步，断开时回退本地", 
     expect(cmd).toContain("ssh ");
     expect(cmd).toContain("root@100.114.84.54");
     expect(cmd).toContain("/root/.ssh/sea_debian13");
+    expect(cmd).toContain("KexAlgorithms=curve25519-sha256");
     expect(cmd).toContain("用 sea-auditor 技能判定这个域名：{domain}");
     expect(cmd).not.toContain("$1");
     expect(cmd).not.toContain("/var/项目/sea");

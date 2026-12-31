@@ -64,6 +64,7 @@ export function toRemoteAuditorCommand(localCommand: string): string {
     "-o ControlMaster=auto",
     "-o ControlPath=/tmp/sea-ssh-%r-%h-%p",
     "-o ControlPersist=120",
+    "-o KexAlgorithms=curve25519-sha256",
     `-p ${port}`,
   ].join(" ");
   const quoted = shellQuote(remote);
