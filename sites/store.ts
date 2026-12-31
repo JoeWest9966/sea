@@ -1,4 +1,5 @@
 import { Database } from "bun:sqlite";
+import { emptyRejectCounts, isRejectKind, type RejectKind } from "./kinds.ts";
 import { SITE_COLUMNS, SITE_RULES } from "./rules.ts";
 
 export interface SiteItem {
@@ -80,6 +81,30 @@ function toItem(raw: Record<string, unknown>): SiteItem {
     judged_at: typeof raw.judged_at === "string" ? raw.judged_at : null,
     model: typeof raw.model === "string" ? raw.model : null,
   };
+}
+
+/** 按「同一 URL 最新一次判定」统计 verdict=0 的 reject_kind 分布；旧库缺列时全 0。 */
+export function rejectKindCounts(db: Database): Record<RejectKind, number> {
+  const counts = emptyRejectCounts();
+  try {
+    const rows = db
+      .query(
+        `WITH ranked AS (
+           SELECT a.reject_kind AS reject_kind,
+                  ROW_NUMBER() OVER (PARTITION BY a.url ORDER BY a.judged_at DESC, a.id DESC) AS rn
+           FROM audits a
+           WHERE a.verdict = '0'
+         )
+         SELECT reject_kind, COUNT(*) AS n FROM ranked WHERE rn = 1 GROUP BY reject_kind`,
+      )
+      .all() as { reject_kind: string | null; n: number }[];
+    for (const row of rows) {
+      if (isRejectKind(row.reject_kind)) counts[row.reject_kind] = Number(row.n ?? 0);
+    }
+  } catch {
+    // 旧库没有 reject_kind 列：按全 0 返回
+  }
+  return counts;
 }
 
 /** 返回所有规则及各自条数；表/字段缺失时按 0 处理。 */

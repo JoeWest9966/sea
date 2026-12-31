@@ -6,6 +6,8 @@
  *   url, title, tool_kind, confidence, reason, judged_at, model
  * 其中 tool_kind 显示为卡片右上角标签，title/reason 显示正文，confidence/judged_at 显示底部信息。
  */
+import { REJECT_KINDS } from "./kinds.ts";
+
 export interface SiteRule {
   id: string;
   name: string;
@@ -53,6 +55,29 @@ export const SITE_RULES: SiteRule[] = [
       WHERE s.status = 'ok' AND s.has_pinterest = 1
     `,
   },
+  // 非工具站（verdict=0）按 reject_kind 细分的 6 条规则。
+  ...REJECT_KINDS.map((kind): SiteRule => ({
+    id: kind.id,
+    name: kind.label,
+    description: `auditor 判定 verdict=0 且 reject_kind=${kind.id}（${kind.label}）的站点，按判定时间倒序；同一 URL 取最新一次判定。`,
+    sql: `
+      WITH ranked AS (
+        SELECT a.*,
+               ROW_NUMBER() OVER (PARTITION BY a.url ORDER BY a.judged_at DESC, a.id DESC) AS rn
+        FROM audits a
+      )
+      SELECT r.url AS url,
+             p.title AS title,
+             r.reject_kind AS tool_kind,
+             r.confidence AS confidence,
+             r.reason AS reason,
+             r.judged_at AS judged_at,
+             r.model AS model
+      FROM ranked r
+      LEFT JOIN pages p ON p.url = r.url
+      WHERE r.rn = 1 AND r.verdict = '0' AND r.reject_kind = '${kind.id}'
+    `,
+  })),
   // 示例（以后按这个模板加）：
   // {
   //   id: "high-confidence-tools",

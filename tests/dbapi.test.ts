@@ -49,8 +49,14 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       pages: number;
       audits: number;
       tools: number;
+      rejects: Record<string, number>;
     };
-    expect(stats).toEqual({ pages: 2, audits: 0, tools: 0 });
+    expect(stats).toEqual({
+      pages: 2,
+      audits: 0,
+      tools: 0,
+      rejects: { content: 0, ecommerce_saas: 0, directory: 0, company: 0, login_saas: 0, other: 0 },
+    });
 
     const model = "test/model";
     const nf = (await (await post("/api/audit/next", { model, prompt_version: "v1", domain: "nope.com" })).json()) as {
@@ -112,12 +118,39 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       verdict: "0",
       confidence: 0.8,
       reason: "changed",
+      reject_kind: "content",
     });
     expect(close2.status).toBe(200);
     const db = new Database(file);
-    const rows = db.query("SELECT verdict FROM audits WHERE url = 'https://a.com' AND model = ?").all(model) as { verdict: string }[];
-    expect(rows).toEqual([{ verdict: "0" }]);
+    const rows = db.query("SELECT verdict, reject_kind FROM audits WHERE url = 'https://a.com' AND model = ?").all(model) as {
+      verdict: string;
+      reject_kind: string | null;
+    }[];
+    expect(rows).toEqual([{ verdict: "0", reject_kind: "content" }]);
     db.close();
+
+    const badReject = await post("/api/audit/close", {
+      model,
+      prompt_version: "v1",
+      url: "https://a.com",
+      verdict: "0",
+      confidence: 0.8,
+      reason: "changed",
+      reject_kind: "blog",
+    });
+    expect(badReject.status).toBe(422);
+
+    const statsAfter = (await (await fetch(`${base}/api/stats`, { headers: { authorization: "Bearer secret" } })).json()) as {
+      rejects: Record<string, number>;
+    };
+    expect(statsAfter.rejects.content).toBe(1);
+    const contentRule = (await (await fetch(`${base}/api/sites/content`, { headers: { authorization: "Bearer secret" } })).json()) as {
+      total: number;
+      items: { url: string; tool_kind: string | null }[];
+    };
+    expect(contentRule.total).toBe(1);
+    expect(contentRule.items[0]?.url).toBe("https://a.com");
+    expect(contentRule.items[0]?.tool_kind).toBe("content");
 
     const badVerdict = await post("/api/audit/close", {
       model,
@@ -229,6 +262,16 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
     ).json()) as { rules: { id: string; count: number }[] };
     expect(sites.rules[0]?.id).toBe("tools");
     expect(sites.rules[0]?.count).toBe(1);
+    expect(sites.rules.map((r) => r.id)).toEqual([
+      "tools",
+      "pinterest",
+      "content",
+      "ecommerce_saas",
+      "directory",
+      "company",
+      "login_saas",
+      "other",
+    ]);
     const sitesTool = (await (
       await fetch(`${base}/api/sites/tools`, { headers: { authorization: "Bearer secret" } })
     ).json()) as {

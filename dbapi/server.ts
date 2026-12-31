@@ -25,7 +25,8 @@ import {
   savePinScan,
   type PinScanInput,
 } from "../pinscan/store.ts";
-import { getSiteRule, listSiteRules } from "../sites/store.ts";
+import { isRejectKind, REJECT_KIND_IDS } from "../sites/kinds.ts";
+import { getSiteRule, listSiteRules, rejectKindCounts } from "../sites/store.ts";
 
 const TEXT_LIMIT = 1500;
 const LIST_LIMIT = 20;
@@ -223,6 +224,17 @@ function ensureLeaseTable(db: Database): void {
   `);
 }
 
+function ensureRejectKindColumn(db: Database): void {
+  try {
+    const cols = db.query("PRAGMA table_info(audits)").all() as { name: string }[];
+    if (cols.length > 0 && !cols.some((c) => c.name === "reject_kind")) {
+      db.exec("ALTER TABLE audits ADD COLUMN reject_kind TEXT");
+    }
+  } catch {
+    // 表还没建时忽略，后续 schema 会建带列的 audits
+  }
+}
+
 function openDb(path: string): Database {
   if (!existsSync(path)) throw new Error(`dbapi: 数据库不存在 ${path}`);
   const db = new Database(path);
@@ -266,6 +278,7 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
       ensureLeaseTable(db);
       ensurePinterestTable(db);
       ensurePinScanTable(db);
+      ensureRejectKindColumn(db);
     } finally {
       db.close();
     }
@@ -300,7 +313,7 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
             } catch {
               tools = 0;
             }
-            return json({ pages: count("pages"), audits: count("audits"), tools });
+            return json({ pages: count("pages"), audits: count("audits"), tools, rejects: rejectKindCounts(db) });
           } finally {
             db.close();
           }
@@ -561,6 +574,7 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
             confidence?: unknown;
             reason?: unknown;
             tool_kind?: unknown;
+            reject_kind?: unknown;
             model?: unknown;
             prompt_version?: unknown;
           };
@@ -577,6 +591,11 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
           const reason = String(body.reason ?? "").trim();
           if (!reason) return json({ error: "reason 不能为空" }, 422);
           const toolKind = typeof body.tool_kind === "string" && body.tool_kind.trim() ? body.tool_kind.trim() : null;
+          const rejectRaw = typeof body.reject_kind === "string" ? body.reject_kind.trim() : "";
+          if (rejectRaw && !isRejectKind(rejectRaw)) {
+            return json({ error: `reject_kind 只能是 ${REJECT_KIND_IDS.join(" / ")}` }, 422);
+          }
+          const rejectKind = verdict === "0" && rejectRaw ? rejectRaw : null;
           const model = String(body.model ?? "").trim();
           if (!model) return json({ error: "缺少 model" }, 422);
           const promptVersion = String(body.prompt_version ?? DEFAULT_PROMPT_VERSION).trim() || DEFAULT_PROMPT_VERSION;
@@ -601,14 +620,14 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
               if (existing) {
                 db.query(
                   `UPDATE audits
-                   SET fingerprint = ?, html_hash = ?, verdict = ?, confidence = ?, reason = ?, tool_kind = ?, judged_at = ?
+                   SET fingerprint = ?, html_hash = ?, verdict = ?, confidence = ?, reason = ?, tool_kind = ?, reject_kind = ?, judged_at = ?
                    WHERE id = ?`,
-                ).run(page.fingerprint ?? null, page.html_hash ?? null, verdict, confidence, reason, toolKind, now, existing.id);
+                ).run(page.fingerprint ?? null, page.html_hash ?? null, verdict, confidence, reason, toolKind, rejectKind, now, existing.id);
               } else {
                 db.query(
-                  `INSERT INTO audits (url, fingerprint, html_hash, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                ).run(url, page.fingerprint ?? null, page.html_hash ?? null, promptVersion, model, verdict, confidence, reason, toolKind, now);
+                  `INSERT INTO audits (url, fingerprint, html_hash, prompt_version, model, verdict, confidence, reason, tool_kind, reject_kind, judged_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                ).run(url, page.fingerprint ?? null, page.html_hash ?? null, promptVersion, model, verdict, confidence, reason, toolKind, rejectKind, now);
               }
               db.query("DELETE FROM audit_leases WHERE url = ? AND model = ? AND prompt_version = ?").run(
                 url,
@@ -629,6 +648,7 @@ export function startDbApiServer(opts: DbApiOptions = {}) {
                 verdict,
                 confidence,
                 tool_kind: toolKind,
+                reject_kind: rejectKind,
                 remaining,
                 model,
                 prompt_version: promptVersion,

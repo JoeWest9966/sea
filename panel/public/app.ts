@@ -4,6 +4,7 @@ interface Stats {
   pages: number;
   audits: number;
   tools: number;
+  rejects: Record<string, number>;
 }
 
 interface Job {
@@ -104,8 +105,9 @@ async function setupCounters(): Promise<void> {
   const page = document.body.dataset.page;
   const counter = document.getElementById("count");
   const toolCounter = document.getElementById("tool-count");
+  const rejectCounters = [...document.querySelectorAll<HTMLElement>("[data-reject]")];
   const tiles = [...document.querySelectorAll<HTMLElement>(".tile [data-stat]")];
-  if (!counter && !toolCounter && tiles.length === 0) return;
+  if (!counter && !toolCounter && rejectCounters.length === 0 && tiles.length === 0) return;
 
   const stats = await loadStats();
   if (counter) {
@@ -114,6 +116,10 @@ async function setupCounters(): Promise<void> {
   }
   if (toolCounter) {
     toolCounter.textContent = stats ? String(stats.tools) : "加载失败";
+  }
+  for (const el of rejectCounters) {
+    const key = el.dataset.reject ?? "";
+    el.textContent = stats ? String(stats.rejects?.[key] ?? 0) : "加载失败";
   }
   for (const el of tiles) {
     const key = el.dataset.stat as keyof Stats;

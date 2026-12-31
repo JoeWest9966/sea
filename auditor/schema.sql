@@ -14,8 +14,11 @@ CREATE TABLE IF NOT EXISTS audits (
   confidence     REAL CHECK (confidence IS NULL OR (confidence >= 0 AND confidence <= 1)),
   reason         TEXT,                      -- 一句话理由（人工抽检 + 调 prompt）
   tool_kind      TEXT,                      -- calculator / converter / generator / quiz / chart / ...
+  reject_kind    TEXT CHECK (reject_kind IS NULL OR reject_kind IN ('content', 'ecommerce_saas', 'directory', 'company', 'login_saas', 'other')),
+                                             -- verdict=0 的细分类型；verdict=1/unknown 留空
   judged_at      TEXT NOT NULL              -- ISO8601 UTC
 );
+-- 旧库升级：ALTER TABLE audits ADD COLUMN reject_kind TEXT;
 
 -- SQLite 里 NULL 彼此不相等，签名用 COALESCE 兜底，保证唯一约束真的生效。
 CREATE UNIQUE INDEX IF NOT EXISTS ux_audits_sig

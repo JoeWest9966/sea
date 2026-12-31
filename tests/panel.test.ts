@@ -28,14 +28,24 @@ function tempDb(pages: number, audits: number, tools = 0): { file: string; dir: 
 test("panel：readStats 数 pages / audits 行数 / 工具站数", () => {
   const { file, dir } = tempDb(3, 2, 1);
   try {
-    expect(readStats(file)).toEqual({ pages: 3, audits: 2, tools: 1 });
+    expect(readStats(file)).toEqual({
+      pages: 3,
+      audits: 2,
+      tools: 1,
+      rejects: { content: 0, ecommerce_saas: 0, directory: 0, company: 0, login_saas: 0, other: 0 },
+    });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
 test("panel：缺库或缺表返回 0", () => {
-  expect(readStats("/tmp/sea-panel-no-such.db")).toEqual({ pages: 0, audits: 0, tools: 0 });
+  expect(readStats("/tmp/sea-panel-no-such.db")).toEqual({
+    pages: 0,
+    audits: 0,
+    tools: 0,
+    rejects: { content: 0, ecommerce_saas: 0, directory: 0, company: 0, login_saas: 0, other: 0 },
+  });
 });
 
 test("panel：首页方块按 PAGES 清单自动生成", async () => {
@@ -134,7 +144,13 @@ test("panel：两页 HTML + /api/stats", async () => {
     const auditorHtml = await auditor.text();
     expect(auditorHtml).toContain('data-page="auditor"');
     expect(auditorHtml).toContain('id="tool-count"');
-    expect(await (await fetch(`${base}/api/stats`)).json()).toEqual({ pages: 5, audits: 1, tools: 0 });
+    expect(auditorHtml).toContain('data-reject="content"');
+    expect(await (await fetch(`${base}/api/stats`)).json()).toEqual({
+      pages: 5,
+      audits: 1,
+      tools: 0,
+      rejects: { content: 0, ecommerce_saas: 0, directory: 0, company: 0, login_saas: 0, other: 0 },
+    });
     expect((await fetch(`${base}/`)).status).toBe(200);
   } finally {
     server.stop(true);
@@ -189,7 +205,7 @@ test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
   db.exec(`CREATE TABLE audits (
     id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, fingerprint TEXT, html_hash TEXT,
     prompt_version TEXT NOT NULL, model TEXT NOT NULL, verdict TEXT NOT NULL,
-    confidence REAL, reason TEXT, tool_kind TEXT, judged_at TEXT NOT NULL
+    confidence REAL, reason TEXT, tool_kind TEXT, reject_kind TEXT, judged_at TEXT NOT NULL
   );`);
   db.exec(`CREATE TABLE pin_scans (
     domain TEXT PRIMARY KEY, url TEXT NOT NULL, has_pinterest INTEGER, status TEXT NOT NULL,
@@ -211,8 +227,8 @@ test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
      VALUES (?, 'v1', 'm1', '1', 0.7, 'JSON 格式化工具', 'formatter', '2026-12-15T09:00:00.000Z')`,
   ).run("https://json-tool.io");
   db.query(
-    `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
-     VALUES (?, 'v1', 'm1', '0', 0.9, '不是工具', 'blog', '2026-12-16T12:00:00.000Z')`,
+    `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, reject_kind, judged_at)
+     VALUES (?, 'v1', 'm1', '0', 0.9, '文章内容站', NULL, 'content', '2026-12-16T12:00:00.000Z')`,
   ).run("https://blog.example.com");
   db.query(
     `INSERT INTO pin_scans (domain, url, has_pinterest, status, reason, checked_at)
@@ -240,6 +256,12 @@ test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
     expect(overview.rules.map((r) => [r.id, r.count])).toEqual([
       ["tools", 2],
       ["pinterest", 1],
+      ["content", 1],
+      ["ecommerce_saas", 0],
+      ["directory", 0],
+      ["company", 0],
+      ["login_saas", 0],
+      ["other", 0],
     ]);
 
     const all = (await (await fetch(`${base}/api/sites/tools`)).json()) as {
@@ -273,6 +295,14 @@ test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
     };
     expect(pin.total).toBe(1);
     expect(pin.items[0]?.domain).toBe("marymaxim.com");
+
+    const content = (await (await fetch(`${base}/api/sites/content`)).json()) as {
+      total: number;
+      items: { domain: string; tool_kind: string | null }[];
+    };
+    expect(content.total).toBe(1);
+    expect(content.items[0]?.domain).toBe("blog.example.com");
+    expect(content.items[0]?.tool_kind).toBe("content");
 
     const paged = (await (await fetch(`${base}/api/sites/tools?limit=1&offset=1`)).json()) as {
       items: { domain: string }[];

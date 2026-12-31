@@ -2,12 +2,21 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import type { PinterestOverview, PinterestRow } from "../pinterest/store.ts";
 import type { PinScanOverview, PinScanRow } from "../pinscan/store.ts";
-import { getSiteRule, listSiteRules, type SiteListOptions, type SiteListResult, type SitesOverview } from "../sites/store.ts";
+import { emptyRejectCounts, type RejectKind } from "../sites/kinds.ts";
+import {
+  getSiteRule,
+  listSiteRules,
+  rejectKindCounts,
+  type SiteListOptions,
+  type SiteListResult,
+  type SitesOverview,
+} from "../sites/store.ts";
 
 export interface Stats {
   pages: number;
   audits: number;
   tools: number;
+  rejects: Record<RejectKind, number>;
 }
 
 function count(db: Database, table: string): number {
@@ -28,12 +37,12 @@ function countTools(db: Database): number {
   }
 }
 
-/** 只读统计 data/sea.db 里的 pages / audits 行数 / 工具站数（verdict=1 的去重域名数）。 */
+/** 只读统计 data/sea.db 里的 pages / audits 行数 / 工具站数（verdict=1 的去重域名数）/ 非工具站分类计数。 */
 export function readStats(dbFile: string): Stats {
-  if (!existsSync(dbFile)) return { pages: 0, audits: 0, tools: 0 };
+  if (!existsSync(dbFile)) return { pages: 0, audits: 0, tools: 0, rejects: emptyRejectCounts() };
   const db = new Database(dbFile, { readonly: true });
   try {
-    return { pages: count(db, "pages"), audits: count(db, "audits"), tools: countTools(db) };
+    return { pages: count(db, "pages"), audits: count(db, "audits"), tools: countTools(db), rejects: rejectKindCounts(db) };
   } finally {
     db.close();
   }
