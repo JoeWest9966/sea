@@ -32,6 +32,7 @@ test("panel：readStats 数 pages / audits 行数 / 工具站数", () => {
       pages: 3,
       audits: 2,
       tools: 1,
+      ai_related: 0,
       rejects: { content: 0, ecommerce_saas: 0, directory: 0, company: 0, login_saas: 0, other: 0 },
     });
   } finally {
@@ -44,6 +45,7 @@ test("panel：缺库或缺表返回 0", () => {
     pages: 0,
     audits: 0,
     tools: 0,
+    ai_related: 0,
     rejects: { content: 0, ecommerce_saas: 0, directory: 0, company: 0, login_saas: 0, other: 0 },
   });
 });
@@ -145,10 +147,12 @@ test("panel：两页 HTML + /api/stats", async () => {
     expect(auditorHtml).toContain('data-page="auditor"');
     expect(auditorHtml).toContain('id="tool-count"');
     expect(auditorHtml).toContain('data-reject="content"');
+    expect(auditorHtml).toContain('id="ai-count"');
     expect(await (await fetch(`${base}/api/stats`)).json()).toEqual({
       pages: 5,
       audits: 1,
       tools: 0,
+      ai_related: 0,
       rejects: { content: 0, ecommerce_saas: 0, directory: 0, company: 0, login_saas: 0, other: 0 },
     });
     expect((await fetch(`${base}/`)).status).toBe(200);
@@ -205,7 +209,7 @@ test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
   db.exec(`CREATE TABLE audits (
     id INTEGER PRIMARY KEY AUTOINCREMENT, url TEXT NOT NULL, fingerprint TEXT, html_hash TEXT,
     prompt_version TEXT NOT NULL, model TEXT NOT NULL, verdict TEXT NOT NULL,
-    confidence REAL, reason TEXT, tool_kind TEXT, reject_kind TEXT, judged_at TEXT NOT NULL
+    confidence REAL, reason TEXT, tool_kind TEXT, reject_kind TEXT, ai_related INTEGER, judged_at TEXT NOT NULL
   );`);
   db.exec(`CREATE TABLE pin_scans (
     domain TEXT PRIMARY KEY, url TEXT NOT NULL, has_pinterest INTEGER, status TEXT NOT NULL,
@@ -223,8 +227,8 @@ test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
      VALUES (?, 'v1', 'm1', '1', 0.95, '重复判定应去重', 'converter', '2026-12-16T11:00:00.000Z')`,
   ).run("https://www.bakery-calc.com");
   db.query(
-    `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, judged_at)
-     VALUES (?, 'v1', 'm1', '1', 0.7, 'JSON 格式化工具', 'formatter', '2026-12-15T09:00:00.000Z')`,
+    `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, ai_related, judged_at)
+     VALUES (?, 'v1', 'm1', '1', 0.7, 'JSON 格式化工具', 'formatter', 1, '2026-12-15T09:00:00.000Z')`,
   ).run("https://json-tool.io");
   db.query(
     `INSERT INTO audits (url, prompt_version, model, verdict, confidence, reason, tool_kind, reject_kind, judged_at)
@@ -256,6 +260,7 @@ test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
     expect(overview.rules.map((r) => [r.id, r.count])).toEqual([
       ["tools", 2],
       ["pinterest", 1],
+      ["ai", 1],
       ["content", 1],
       ["ecommerce_saas", 0],
       ["directory", 0],
@@ -295,6 +300,14 @@ test("panel：sites 页面 + 规则标签 + 日期筛选", async () => {
     };
     expect(pin.total).toBe(1);
     expect(pin.items[0]?.domain).toBe("marymaxim.com");
+
+    const ai = (await (await fetch(`${base}/api/sites/ai`)).json()) as {
+      total: number;
+      items: { domain: string; tool_kind: string | null }[];
+    };
+    expect(ai.total).toBe(1);
+    expect(ai.items[0]?.domain).toBe("json-tool.io");
+    expect(ai.items[0]?.tool_kind).toBe("formatter");
 
     const content = (await (await fetch(`${base}/api/sites/content`)).json()) as {
       total: number;

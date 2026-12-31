@@ -55,6 +55,28 @@ export const SITE_RULES: SiteRule[] = [
       WHERE s.status = 'ok' AND s.has_pinterest = 1
     `,
   },
+  {
+    id: "ai",
+    name: "AI 相关",
+    description: "auditor 判定 ai_related=1 的站点（页面明确出现 AI/人工智能/AI 生成/AI 工具/模型/LLM 等），按判定时间倒序；同一 URL 取最新一次判定。",
+    sql: `
+      WITH ranked AS (
+        SELECT a.*,
+               ROW_NUMBER() OVER (PARTITION BY a.url ORDER BY a.judged_at DESC, a.id DESC) AS rn
+        FROM audits a
+      )
+      SELECT r.url AS url,
+             p.title AS title,
+             COALESCE(r.tool_kind, r.reject_kind) AS tool_kind,
+             r.confidence AS confidence,
+             r.reason AS reason,
+             r.judged_at AS judged_at,
+             r.model AS model
+      FROM ranked r
+      LEFT JOIN pages p ON p.url = r.url
+      WHERE r.rn = 1 AND r.ai_related = 1
+    `,
+  },
   // 非工具站（verdict=0）按 reject_kind 细分的 6 条规则。
   ...REJECT_KINDS.map((kind): SiteRule => ({
     id: kind.id,

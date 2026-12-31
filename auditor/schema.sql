@@ -16,9 +16,13 @@ CREATE TABLE IF NOT EXISTS audits (
   tool_kind      TEXT,                      -- calculator / converter / generator / quiz / chart / ...
   reject_kind    TEXT CHECK (reject_kind IS NULL OR reject_kind IN ('content', 'ecommerce_saas', 'directory', 'company', 'login_saas', 'other')),
                                              -- verdict=0 的细分类型；verdict=1/unknown 留空
+  ai_related     INTEGER CHECK (ai_related IS NULL OR ai_related IN (0, 1)),
+                                             -- 页面明确出现 AI 相关（1）否则 0；历史数据可空
   judged_at      TEXT NOT NULL              -- ISO8601 UTC
 );
--- 旧库升级：ALTER TABLE audits ADD COLUMN reject_kind TEXT;
+-- 旧库升级：
+-- ALTER TABLE audits ADD COLUMN reject_kind TEXT;
+-- ALTER TABLE audits ADD COLUMN ai_related INTEGER;
 
 -- SQLite 里 NULL 彼此不相等，签名用 COALESCE 兜底，保证唯一约束真的生效。
 CREATE UNIQUE INDEX IF NOT EXISTS ux_audits_sig

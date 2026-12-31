@@ -4,6 +4,7 @@ interface Stats {
   pages: number;
   audits: number;
   tools: number;
+  ai_related: number;
   rejects: Record<string, number>;
 }
 
@@ -105,9 +106,10 @@ async function setupCounters(): Promise<void> {
   const page = document.body.dataset.page;
   const counter = document.getElementById("count");
   const toolCounter = document.getElementById("tool-count");
+  const aiCounter = document.getElementById("ai-count");
   const rejectCounters = [...document.querySelectorAll<HTMLElement>("[data-reject]")];
   const tiles = [...document.querySelectorAll<HTMLElement>(".tile [data-stat]")];
-  if (!counter && !toolCounter && rejectCounters.length === 0 && tiles.length === 0) return;
+  if (!counter && !toolCounter && !aiCounter && rejectCounters.length === 0 && tiles.length === 0) return;
 
   const stats = await loadStats();
   if (counter) {
@@ -116,6 +118,9 @@ async function setupCounters(): Promise<void> {
   }
   if (toolCounter) {
     toolCounter.textContent = stats ? String(stats.tools) : "加载失败";
+  }
+  if (aiCounter) {
+    aiCounter.textContent = stats ? String(stats.ai_related) : "加载失败";
   }
   for (const el of rejectCounters) {
     const key = el.dataset.reject ?? "";

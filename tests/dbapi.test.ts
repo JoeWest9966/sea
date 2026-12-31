@@ -49,12 +49,14 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       pages: number;
       audits: number;
       tools: number;
+      ai_related: number;
       rejects: Record<string, number>;
     };
     expect(stats).toEqual({
       pages: 2,
       audits: 0,
       tools: 0,
+      ai_related: 0,
       rejects: { content: 0, ecommerce_saas: 0, directory: 0, company: 0, login_saas: 0, other: 0 },
     });
 
@@ -119,14 +121,16 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
       confidence: 0.8,
       reason: "changed",
       reject_kind: "content",
+      ai_related: true,
     });
     expect(close2.status).toBe(200);
     const db = new Database(file);
-    const rows = db.query("SELECT verdict, reject_kind FROM audits WHERE url = 'https://a.com' AND model = ?").all(model) as {
+    const rows = db.query("SELECT verdict, reject_kind, ai_related FROM audits WHERE url = 'https://a.com' AND model = ?").all(model) as {
       verdict: string;
       reject_kind: string | null;
+      ai_related: number | null;
     }[];
-    expect(rows).toEqual([{ verdict: "0", reject_kind: "content" }]);
+    expect(rows).toEqual([{ verdict: "0", reject_kind: "content", ai_related: 1 }]);
     db.close();
 
     const badReject = await post("/api/audit/close", {
@@ -140,10 +144,24 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
     });
     expect(badReject.status).toBe(422);
 
+    const badAi = await post("/api/audit/close", {
+      model,
+      prompt_version: "v1",
+      url: "https://a.com",
+      verdict: "0",
+      confidence: 0.8,
+      reason: "changed",
+      reject_kind: "content",
+      ai_related: "yes",
+    });
+    expect(badAi.status).toBe(422);
+
     const statsAfter = (await (await fetch(`${base}/api/stats`, { headers: { authorization: "Bearer secret" } })).json()) as {
+      ai_related: number;
       rejects: Record<string, number>;
     };
     expect(statsAfter.rejects.content).toBe(1);
+    expect(statsAfter.ai_related).toBe(1);
     const contentRule = (await (await fetch(`${base}/api/sites/content`, { headers: { authorization: "Bearer secret" } })).json()) as {
       total: number;
       items: { url: string; tool_kind: string | null }[];
@@ -265,6 +283,7 @@ test("dbapi：鉴权 + stats + audit_next 各分支", async () => {
     expect(sites.rules.map((r) => r.id)).toEqual([
       "tools",
       "pinterest",
+      "ai",
       "content",
       "ecommerce_saas",
       "directory",

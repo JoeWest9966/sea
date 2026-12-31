@@ -107,6 +107,25 @@ export function rejectKindCounts(db: Database): Record<RejectKind, number> {
   return counts;
 }
 
+/** 按「同一 URL 最新一次判定」统计 ai_related=1 的站点数；旧库缺列时返回 0。 */
+export function aiRelatedCount(db: Database): number {
+  try {
+    const row = db
+      .query(
+        `WITH ranked AS (
+           SELECT a.ai_related AS ai_related,
+                  ROW_NUMBER() OVER (PARTITION BY a.url ORDER BY a.judged_at DESC, a.id DESC) AS rn
+           FROM audits a
+         )
+         SELECT COUNT(*) AS n FROM ranked WHERE rn = 1 AND ai_related = 1`,
+      )
+      .get() as { n: number } | null;
+    return Number(row?.n ?? 0);
+  } catch {
+    return 0;
+  }
+}
+
 /** 返回所有规则及各自条数；表/字段缺失时按 0 处理。 */
 export function listSiteRules(db: Database): SitesOverview {
   const rules: SiteRuleSummary[] = SITE_RULES.map((rule) => ({
