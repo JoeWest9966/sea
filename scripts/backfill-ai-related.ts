@@ -17,9 +17,15 @@ if (!existsSync(dbPath)) {
   process.exit(1);
 }
 
-// 明确的 AI 字样；不含泛泛的「智能」。拉丁词用字母边界，避免误匹配 mai/air/email 等。
-const AI_PATTERN =
-  /(?<![A-Za-z])ai(?![A-Za-z])|a\.i\.|人工智能|大模型|语言模型|ai\s*模型|生成式|llm|gpt|aigc|chatgpt|midjourney|stable diffusion|机器学习|深度学习|神经网络|machine learning|deep learning|neural network/i;
+// 明确的 AI 字样；不含泛泛的「智能」。
+// 英文 AI/LLM/GPT 等要求大写或词边界，避免意大利语/越南语的 "ai" 误命中；
+// 中文语境里的 "ai"（如 ai绘画、ai生成）允许小写。
+const AI_PATTERNS: RegExp[] = [
+  /(?<![A-Za-z])AI(?![A-Za-z])|A\.I\.|(?<![A-Za-z])LLM(?![A-Za-z])|(?<![A-Za-z])GPT(?![A-Za-z])|AIGC|ChatGPT|Midjourney|Stable Diffusion/,
+  /人工智能|大模型|语言模型|生成式|机器学习|深度学习|神经网络|machine learning|deep learning|neural network/i,
+  /(?<![A-Za-z])ai(?=[\u4e00-\u9fff])|(?<=[\u4e00-\u9fff])ai(?![A-Za-z])/,
+  /(?<![A-Za-z])ai\s+(image|art|photo|video|voice|music|text|writer|writing|chat|chatbot|tool|tools|generator|model|assistant|prompt|content|detector|checker|humanizer|summar|translat|code|coding|avatar|girl|character|search|agent|api)\b/i,
+];
 
 const db = new Database(dbPath);
 db.exec("PRAGMA busy_timeout = 10000;");
@@ -68,7 +74,7 @@ for (const row of rows) {
   const haystack = [row.title, row.excerpt, row.sitename, row.reason, row.dom, row.text]
     .filter((v): v is string => typeof v === "string" && v.length > 0)
     .join("\n");
-  const hit = AI_PATTERN.test(haystack);
+  const hit = AI_PATTERNS.some((pattern) => pattern.test(haystack));
   if (hit) {
     aiYes += 1;
     if (samples.length < 10) samples.push(`${row.url} | ${(row.title ?? "").slice(0, 80)}`);
