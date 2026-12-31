@@ -21,7 +21,7 @@ if (!existsSync(dbPath)) {
 // 英文 AI/LLM/GPT 等要求大写或词边界，避免意大利语/越南语的 "ai" 误命中；
 // 中文语境里的 "ai"（如 ai绘画、ai生成）允许小写。
 const AI_PATTERNS: RegExp[] = [
-  /(?<![A-Za-z])AI(?![A-Za-z])|A\.I\.|(?<![A-Za-z])LLM(?![A-Za-z])|(?<![A-Za-z])GPT(?![A-Za-z])|AIGC|ChatGPT|Midjourney|Stable Diffusion/,
+  /(?<![A-Za-z0-9])AI(?![A-Za-z0-9])|A\.I\.|(?<![A-Za-z0-9])LLM(?![A-Za-z0-9])|(?<![A-Za-z0-9])GPT(?![A-Za-z0-9])|AIGC|ChatGPT|Midjourney|Stable Diffusion/,
   /人工智能|大模型|语言模型|生成式|机器学习|深度学习|神经网络|machine learning|deep learning|neural network/i,
   /(?<![A-Za-z])ai(?=[\u4e00-\u9fff])|(?<=[\u4e00-\u9fff])ai(?![A-Za-z])/,
   /(?<![A-Za-z])ai\s+(image|art|photo|video|voice|music|text|writer|writing|chat|chatbot|tool|tools|generator|model|assistant|prompt|content|detector|checker|humanizer|summar|translat|code|coding|avatar|girl|character|search|agent|api)\b/i,
